@@ -33,6 +33,7 @@ pub(crate) mod classify;
 #[cfg(test)]
 #[cfg(any(feature = "http", feature = "postgres", feature = "mysql"))]
 mod classify_tests;
+pub(crate) mod operator;
 #[cfg(any(
     feature = "dynamodb",
     feature = "mssql",

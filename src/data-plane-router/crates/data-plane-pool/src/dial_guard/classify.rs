@@ -15,6 +15,7 @@
 //! compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) are judged by that IPv4
 //! address, so `64:ff9b::7f00:1` is loopback and `64:ff9b::808:808` is public.
 
+use super::operator::operator_denied;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Why a destination is refused. `as_str` is the `class=` value in the log.
@@ -26,6 +27,8 @@ pub(crate) enum DenyClass {
     Multicast,
     Reserved,
     Private,
+    // H6: a range the operator listed in DATA_PLANE_DIAL_DENY_CIDRS (the WAN IP).
+    OperatorDeny,
     // Only the engine dials (scope.rs) refuse by name, socket or lookup;
     // http reports its own messages for those.
     #[cfg(any(
@@ -73,6 +76,7 @@ impl DenyClass {
             Self::Multicast => "multicast",
             Self::Reserved => "reserved",
             Self::Private => "private",
+            Self::OperatorDeny => "operator_deny",
             Self::InternalName => "internal_name",
             #[cfg(any(feature = "mysql", feature = "postgres", feature = "redis"))]
             Self::UnixSocket => "unix_socket",
@@ -120,8 +124,12 @@ fn classify_v4(v4: Ipv4Addr) -> Option<DenyClass> {
         // TEST-NETs, 192.0.0/24 IETF assignments, 198.18/15 benchmarking.
         Some(DenyClass::Reserved)
     } else {
-        None
+        operator(IpAddr::V4(v4))
     }
+}
+
+fn operator(ip: IpAddr) -> Option<DenyClass> {
+    operator_denied(ip).then_some(DenyClass::OperatorDeny)
 }
 
 fn classify_v6(v6: Ipv6Addr) -> Option<DenyClass> {
@@ -150,7 +158,7 @@ fn classify_v6(v6: Ipv6Addr) -> Option<DenyClass> {
         // and the documentation blocks 2001:db8::/32 and 3fff::/20.
         Some(DenyClass::Reserved)
     } else {
-        None
+        operator(IpAddr::V6(v6))
     }
 }
 
