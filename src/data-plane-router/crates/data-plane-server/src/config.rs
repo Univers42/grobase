@@ -277,6 +277,10 @@ impl ServerConfig {
             &config.internal_service_token,
             &config.inbound_auth.prev_token,
         );
+        if config.role == Role::External {
+            config.caller_policy.validate_external()?;
+            return Ok(config);
+        }
         config.caller_policy.validate(legacy.0, legacy.1)?;
         config.require_secrets(environment, cfg!(not(feature = "nano")))?;
         Ok(config)

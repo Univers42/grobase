@@ -166,3 +166,30 @@ fn k8_the_refusal_names_the_variable_never_the_value() {
     }
     assert!(!format!("{p:?}").contains(QR), "Debug printed a key");
 }
+
+#[test]
+fn rm1_plane_two_needs_only_the_query_router_key() {
+    let qr_only = CallerPolicy {
+        mode: CallerPolicyMode::Enforce,
+        query_router: QR.into(),
+        ..CallerPolicy::default()
+    };
+    assert_eq!(qr_only.validate_external(), Ok(()));
+    assert_eq!(
+        CallerPolicy {
+            mode: CallerPolicyMode::Enforce,
+            ..CallerPolicy::default()
+        }
+        .validate_external()
+        .err(),
+        caller_key(QUERY_ROUTER_KEY, CallerKeyProblem::Unset)
+    );
+    let short = CallerPolicy {
+        query_router: "short".into(),
+        ..qr_only
+    };
+    assert_eq!(
+        short.validate_external().err(),
+        caller_key(QUERY_ROUTER_KEY, CallerKeyProblem::TooShort)
+    );
+}

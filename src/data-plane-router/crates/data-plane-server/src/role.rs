@@ -53,6 +53,10 @@ const MUST_ENFORCE: [&str; 3] = [DIAL_GUARD_KEY, INBOUND_AUTH_KEY, CALLER_POLICY
 /// guard bypass. Set to a non-empty value, it refuses startup.
 const MUST_BE_UNSET: &[&str] = &[
     "DATA_PLANE_MOUNTS",
+    "INTERNAL_SERVICE_TOKEN",
+    "INTERNAL_SERVICE_TOKEN_PREV",
+    "DATA_PLANE_KEY_TENANT_CONTROL",
+    "DATA_PLANE_KEY_TENANT_CONTROL_PREV",
     "DATA_PLANE_ADAPTER_REGISTRY_TOKEN",
     "DATA_PLANE_ADAPTER_REGISTRY_URL",
     "DATA_PLANE_VAULT_ADDR",
@@ -119,8 +123,8 @@ where
     found
 }
 
-/// Compose service names of plane 1. Plane 2 sits on its own networks, so
-/// none of them may resolve there.
+/// Compose service names of plane 1. Plane 2 shares only dp2-ingress with
+/// query-router (its one caller), so none of these may resolve there.
 pub const INTERNAL_NAMES: &[&str] = &[
     "postgres",
     "redis",
@@ -138,7 +142,6 @@ pub const INTERNAL_NAMES: &[&str] = &[
     "minio",
     "vault",
     "tenant-control",
-    "query-router",
 ];
 
 /// Caveat: proves only that Docker's embedded DNS does not answer these names
@@ -269,6 +272,23 @@ mod tests {
         assert_eq!(found.len(), 10, "{found:?}");
         assert!(found.iter().all(|line| line.ends_with("must be unset")));
         assert!(found.iter().all(|line| !line.contains("hunter2")));
+    }
+
+    #[test]
+    fn rm1_keys_that_sign_to_plane_one_must_be_unset() {
+        let found = with(&[
+            ("INTERNAL_SERVICE_TOKEN", "hunter2"),
+            ("INTERNAL_SERVICE_TOKEN_PREV", "hunter2"),
+            ("DATA_PLANE_KEY_TENANT_CONTROL", "hunter2"),
+            ("DATA_PLANE_KEY_TENANT_CONTROL_PREV", "hunter2"),
+        ]);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(found.iter().all(|line| line.ends_with("must be unset")));
+    }
+
+    #[test]
+    fn rm1_the_ingress_peer_is_not_an_internal_name() {
+        assert!(!INTERNAL_NAMES.contains(&"query-router"));
     }
 
     #[test]
