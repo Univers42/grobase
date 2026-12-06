@@ -66,7 +66,7 @@ func (s *Service) GetConnection(ctx context.Context, userID, id string) (Connect
 // CapabilityOverrides exactly as stampPackage left it ⇒ byte-parity.
 func (s *Service) stampMountOverrides(ctx context.Context, userID string, result ConnectionResult, row mountRow) ConnectionResult {
 	result = mergeSharedResources(s.stampPackage(ctx, userID, result), row.sharedResources)
-	return mergeReadScoped(result, row.readScoped)
+	return withPlane(mergeReadScoped(result, row.readScoped), row)
 }
 
 // mergeSharedResources stamps the mount's non-owner-scoped table list onto the
@@ -126,6 +126,7 @@ type mountRow struct {
 	sharedResources []string
 	readScoped      bool
 	revision        int
+	plane           string
 }
 
 // loadMountRow reads the mount under EXPLICIT tenant scope (not just RLS): the
@@ -151,11 +152,11 @@ func scanMountRow(ctx context.Context, tx pgx.Tx, userID, id string) (mountRow, 
 	row := tx.QueryRow(ctx,
 		`SELECT engine, isolation, connection_enc, connection_iv, connection_tag, connection_salt,
 		        cred_provider, cred_reference, cred_version,
-		        cmek_wrapped_dek, cmek_kms_key_id, shared_resources, read_scoped, revision
+		        cmek_wrapped_dek, cmek_kms_key_id, shared_resources, read_scoped, revision, plane
 		   FROM public.tenant_databases WHERE id = $1 AND tenant_id = $2`, id, userID)
 	err := row.Scan(&m.engine, &m.isolation, &m.payload.Encrypted, &m.payload.IV, &m.payload.Tag, &m.payload.Salt,
 		&m.provider, &m.reference, &m.version,
-		&m.cmekWrap, &m.cmekKeyPtr, &sharedRaw, &m.readScoped, &m.revision)
+		&m.cmekWrap, &m.cmekKeyPtr, &sharedRaw, &m.readScoped, &m.revision, &m.plane)
 	if err != nil {
 		return m, mapMountLookupErr(err)
 	}

@@ -30,6 +30,7 @@ type mountInsert struct {
 	userID    string
 	req       RegisterDatabaseRequest
 	isolation string
+	plane     string
 	p         mountPlan
 	out       *RegisterResult
 }
@@ -118,6 +119,9 @@ func buildMountRow(m mountInsert) (insertRow, error) {
 	row.set("isolation", m.isolation)
 	row.set("shared_resources", shared)
 	row.set("read_scoped", m.req.ReadScoped)
+	if m.plane == planeExternal {
+		row.set("plane", planeExternal)
+	}
 	return row, nil
 }
 

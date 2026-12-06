@@ -30,6 +30,23 @@ import (
 // cap is enforced inside the tx). A no-op when PACKAGE_ENFORCEMENT=0 / manifest
 // unavailable.
 func (s *Service) Register(ctx context.Context, userID string, req RegisterDatabaseRequest) (RegisterResult, error) {
+	return s.register(ctx, userID, req, planeInternal)
+}
+
+// RegisterExternal stores a mount dialled by plane 2 (H6). It is the only
+// writer of plane='external', and refuses while H6_EXTERNAL_PLANE is off even
+// when a caller skips the handler's own check (RM13).
+func (s *Service) RegisterExternal(ctx context.Context, userID string, req RegisterDatabaseRequest) (RegisterResult, error) {
+	if !externalPlaneEnabled() {
+		return RegisterResult{}, ErrExternalPlaneOff
+	}
+	if err := validateExternal(req); err != nil {
+		return RegisterResult{}, err
+	}
+	return s.register(ctx, userID, req, planeExternal)
+}
+
+func (s *Service) register(ctx context.Context, userID string, req RegisterDatabaseRequest, plane string) (RegisterResult, error) {
 	isolation := req.Isolation
 	if isolation == "" {
 		isolation = "shared_rls"
@@ -47,8 +64,11 @@ func (s *Service) Register(ctx context.Context, userID string, req RegisterDatab
 		if err := s.checkMountQuota(ctx, tx, userID, tiered, pkg); err != nil {
 			return err
 		}
-		return insertMount(ctx, mountInsert{tx: tx, userID: userID, req: req, isolation: isolation, p: plan, out: &out})
+		return insertMount(ctx, mountInsert{tx: tx, userID: userID, req: req, isolation: isolation, plane: plane, p: plan, out: &out})
 	})
+	if err == nil && plane == planeExternal {
+		out.Plane = planeExternal
+	}
 	return out, mapRegisterError(err)
 }
 

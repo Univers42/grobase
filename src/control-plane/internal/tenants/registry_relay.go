@@ -30,9 +30,11 @@ var errAnswerTooLarge = errors.New("adapter registry answer exceeds 8 MiB")
 // are the routes Kong could reach before the registry required service auth (devil
 // D2 N3); connect, PATCH and DELETE always needed the caller's own signature, so
 // they are forwarded unsigned and the registry keeps refusing an apikey-only caller
-// exactly as before.
+// exactly as before. The H6 external register (ADR 0089) is caller-only from the
+// start: no apikey alone may write a plane-2 mount.
 var registryRelayRoutes = map[string]bool{
 	"POST /databases":                false,
+	"POST /databases/external":       true,
 	"GET /databases":                 false,
 	"GET /databases/{id}":            false,
 	"GET /databases/{id}/descriptor": false,
