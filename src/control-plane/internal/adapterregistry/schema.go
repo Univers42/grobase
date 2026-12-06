@@ -138,6 +138,24 @@ DROP TRIGGER IF EXISTS tenant_databases_bump_revision ON public.tenant_databases
 CREATE TRIGGER tenant_databases_bump_revision
   BEFORE UPDATE ON public.tenant_databases
   FOR EACH ROW EXECUTE FUNCTION public.tenant_databases_bump_revision();
+-- Per-mount data plane (migration 096, mirrored here so a FRESH EnsureSchema
+-- install converges with a migrated one): set once at register, never updated,
+-- because query-router routes on it and only plane 2 is egress-fenced.
+ALTER TABLE public.tenant_databases
+  ADD COLUMN IF NOT EXISTS plane text NOT NULL DEFAULT 'internal' CHECK (plane IN ('internal', 'external'));
+CREATE OR REPLACE FUNCTION public.tenant_databases_plane_immutable()
+RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF NEW.plane IS DISTINCT FROM OLD.plane THEN
+    RAISE EXCEPTION 'tenant_databases.plane is immutable (mount %)', OLD.id;
+  END IF;
+  RETURN NEW;
+END;
+$fn$;
+DROP TRIGGER IF EXISTS tenant_databases_plane_immutable ON public.tenant_databases;
+CREATE TRIGGER tenant_databases_plane_immutable
+  BEFORE UPDATE ON public.tenant_databases
+  FOR EACH ROW EXECUTE FUNCTION public.tenant_databases_plane_immutable();
 ALTER TABLE public.tenant_databases ENABLE ROW LEVEL SECURITY;
 -- Retire the pre-M12 broken policy on upgrade.
 DROP POLICY IF EXISTS tenant_isolation ON public.tenant_databases;
