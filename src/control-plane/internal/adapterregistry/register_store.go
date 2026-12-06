@@ -16,14 +16,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // mountInsert is the row being inserted: the tx, the owning tenant, the request,
-// the resolved isolation, the sealed credential plan, and the result sink. Shared
-// 1:1 across all four insert helpers (insertCredRef ignores the plan field).
+// the resolved isolation, the sealed credential plan, and the result sink.
 type mountInsert struct {
 	tx        pgx.Tx
 	userID    string
@@ -36,14 +37,12 @@ type mountInsert struct {
 // insertMount writes the row in the column layout the credential mode dictates
 // (cred-ref / CMEK-envelope / inline-master-key) and scans the result into out.
 func insertMount(ctx context.Context, m mountInsert) error {
-	switch {
-	case m.p.usingRef:
-		return insertCredRef(ctx, m)
-	case m.p.usingCMEK:
-		return insertCMEK(ctx, m)
-	default:
-		return insertInline(ctx, m)
+	row, err := buildMountRow(m)
+	if err != nil {
+		return err
 	}
+	return m.tx.QueryRow(ctx, row.sql(), row.vals...).
+		Scan(&m.out.ID, &m.out.Engine, &m.out.Name, &m.out.CreatedAt)
 }
 
 // sharedResourcesValue marshals the request's optional shared-table list to a
@@ -60,66 +59,66 @@ func sharedResourcesValue(names []string) (any, error) {
 	return b, nil
 }
 
-// insertCredRef writes a cred-ref row: NULL inline-encrypted columns, populated
-// cred_*. version may be empty (NULL) — the data plane treats absent as latest.
-func insertCredRef(ctx context.Context, m mountInsert) error {
-	var version any
-	if m.req.CredentialRef.Version != "" {
-		version = m.req.CredentialRef.Version
-	}
-	shared, err := sharedResourcesValue(m.req.SharedResources)
-	if err != nil {
-		return err
-	}
-	row := m.tx.QueryRow(
-		ctx,
-		`INSERT INTO public.tenant_databases
-		   (tenant_id, engine, name, cred_provider, cred_reference, cred_version, isolation, shared_resources, read_scoped)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		 RETURNING id, engine, name, created_at::text`,
-		m.userID, m.req.Engine, m.req.Name,
-		m.req.CredentialRef.Provider, m.req.CredentialRef.Reference, version, m.isolation, shared, m.req.ReadScoped,
-	)
-	return row.Scan(&m.out.ID, &m.out.Engine, &m.out.Name, &m.out.CreatedAt)
+// insertRow is one INSERT into tenant_databases: column names and their
+// values, in order.
+type insertRow struct {
+	cols []string
+	vals []any
 }
 
-// insertCMEK writes a CMEK-envelope row: DEK-encrypted DSN in enc/iv/tag (NO
-// salt — no KDF) + the KMS-wrapped DEK + the KMS key id. cred_* stay NULL. The
-// 3-way DB check (migration 061 / EnsureSchema) enforces this exact shape.
-func insertCMEK(ctx context.Context, m mountInsert) error {
-	shared, err := sharedResourcesValue(m.req.SharedResources)
-	if err != nil {
-		return err
-	}
-	row := m.tx.QueryRow(
-		ctx,
-		`INSERT INTO public.tenant_databases
-		   (tenant_id, engine, name, connection_enc, connection_iv, connection_tag,
-		    cmek_wrapped_dek, cmek_kms_key_id, isolation, shared_resources, read_scoped)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-		 RETURNING id, engine, name, created_at::text`,
-		m.userID, m.req.Engine, m.req.Name,
-		m.p.payload.Encrypted, m.p.payload.IV, m.p.payload.Tag, m.p.cmekWrap, m.p.cmekKeyID, m.isolation, shared, m.req.ReadScoped,
-	)
-	return row.Scan(&m.out.ID, &m.out.Engine, &m.out.Name, &m.out.CreatedAt)
+func (r *insertRow) set(col string, val any) {
+	r.cols = append(r.cols, col)
+	r.vals = append(r.vals, val)
 }
 
-// insertInline writes the today's-path inline-master-key row (enc/iv/tag/salt).
-func insertInline(ctx context.Context, m mountInsert) error {
+func (r insertRow) sql() string {
+	marks := make([]string, len(r.cols))
+	for i := range marks {
+		marks[i] = "$" + strconv.Itoa(i+1)
+	}
+	return "INSERT INTO public.tenant_databases (" + strings.Join(r.cols, ", ") +
+		") VALUES (" + strings.Join(marks, ", ") + ") RETURNING id, engine, name, created_at::text"
+}
+
+// buildMountRow lays out the row per credential mode. cred-ref: NULL inline
+// columns, cred_* set, an empty version stored NULL (the data plane reads it as
+// latest). CMEK: DEK-encrypted DSN in enc/iv/tag with NO salt (no KDF) plus the
+// wrapped DEK and KMS key id; the 3-way check of migration 061 / EnsureSchema
+// enforces that shape. Inline: enc/iv/tag/salt under the master key.
+func buildMountRow(m mountInsert) (insertRow, error) {
 	shared, err := sharedResourcesValue(m.req.SharedResources)
 	if err != nil {
-		return err
+		return insertRow{}, err
 	}
-	row := m.tx.QueryRow(
-		ctx,
-		`INSERT INTO public.tenant_databases
-		   (tenant_id, engine, name, connection_enc, connection_iv, connection_tag, connection_salt, isolation, shared_resources, read_scoped)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-		 RETURNING id, engine, name, created_at::text`,
-		m.userID, m.req.Engine, m.req.Name,
-		m.p.payload.Encrypted, m.p.payload.IV, m.p.payload.Tag, m.p.payload.Salt, m.isolation, shared, m.req.ReadScoped,
-	)
-	return row.Scan(&m.out.ID, &m.out.Engine, &m.out.Name, &m.out.CreatedAt)
+	var row insertRow
+	row.set("tenant_id", m.userID)
+	row.set("engine", m.req.Engine)
+	row.set("name", m.req.Name)
+	switch {
+	case m.p.usingRef:
+		var version any
+		if m.req.CredentialRef.Version != "" {
+			version = m.req.CredentialRef.Version
+		}
+		row.set("cred_provider", m.req.CredentialRef.Provider)
+		row.set("cred_reference", m.req.CredentialRef.Reference)
+		row.set("cred_version", version)
+	case m.p.usingCMEK:
+		row.set("connection_enc", m.p.payload.Encrypted)
+		row.set("connection_iv", m.p.payload.IV)
+		row.set("connection_tag", m.p.payload.Tag)
+		row.set("cmek_wrapped_dek", m.p.cmekWrap)
+		row.set("cmek_kms_key_id", m.p.cmekKeyID)
+	default:
+		row.set("connection_enc", m.p.payload.Encrypted)
+		row.set("connection_iv", m.p.payload.IV)
+		row.set("connection_tag", m.p.payload.Tag)
+		row.set("connection_salt", m.p.payload.Salt)
+	}
+	row.set("isolation", m.isolation)
+	row.set("shared_resources", shared)
+	row.set("read_scoped", m.req.ReadScoped)
+	return row, nil
 }
 
 // mapRegisterError translates a tx error into the package's sentinel set: the
