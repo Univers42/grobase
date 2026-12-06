@@ -1,0 +1,18 @@
+# Re-applies the plane 2 host fence after every docker (re)start (H6 RM7).
+# No ExecStop: stopping the unit must not open the fence; removal is
+# scripts/security/h6-dp2-rollback.sh. /etc/grobase/h6-dp2.env sets
+# GROBASE_DIR, DP2_WAN_IP and optionally DP2_RESOLVERS, DP2_UPLINK, DP2_EXTRA_DENY.
+[Unit]
+Description=grobase H6 plane 2 host firewall (H6-DP2)
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/grobase/h6-dp2.env
+ExecStart=/bin/bash ${GROBASE_DIR}/scripts/security/h6-dp2-firewall.sh up
+
+[Install]
+WantedBy=docker.service
