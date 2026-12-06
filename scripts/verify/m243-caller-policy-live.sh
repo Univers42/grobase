@@ -14,6 +14,7 @@
 # Live leg of m243 (D1, ADR 0023): the forged-identity arms against a scratch
 # data plane under DATA_PLANE_CALLER_POLICY=enforce, SERVICE_TOKEN_MODE=hmac,
 # with a scratch postgres (log_connections on) and a scratch tenant-control.
+# DATA_PLANE_ADMIN_RAW=1 mounts /v1/admin/raw (RN5, ADR 0090) so its arms run.
 #
 #   403: shared token on /v1/query · tenant-control key on /v1/query ·
 #        query-router key on /v1/admin/{raw,migrate} claiming service_role ·
@@ -111,7 +112,7 @@ boot_postgres() {
 
 boot_data_plane() {
   docker run -d --name "${DPR}" --network "${NET}" -e RUST_LOG=info \
-    -e DATA_PLANE_ROUTER_PRODUCT_MODE=enabled -e SERVICE_TOKEN_MODE \
+    -e DATA_PLANE_ADMIN_RAW=1 -e DATA_PLANE_ROUTER_PRODUCT_MODE=enabled -e SERVICE_TOKEN_MODE \
     -e INTERNAL_SERVICE_TOKEN -e DATA_PLANE_CALLER_POLICY \
     -e DATA_PLANE_KEY_QUERY_ROUTER -e DATA_PLANE_KEY_TENANT_CONTROL \
     -p "127.0.0.1:${DPR_PORT}:4011" "${DPR_IMG}" >/dev/null

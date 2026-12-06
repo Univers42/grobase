@@ -21,6 +21,9 @@
 mod admin;
 #[cfg(test)]
 mod admin_auth_tests;
+mod admin_raw;
+#[cfg(test)]
+mod admin_raw_tests;
 mod bypass;
 mod bypass_auth;
 mod caller_keys;
@@ -51,6 +54,7 @@ mod txregistry;
 // External callers reach these as `crate::routes::X` exactly as before the split
 // (graph.rs, nano.rs, one*.rs, server.rs). Nothing wider than what was already
 // `pub`/`pub(crate)` is re-exported.
+pub(crate) use admin_raw::{enabled_by as admin_raw_enabled_by, ADMIN_RAW_KEY};
 pub use state::AppState;
 // Always-present facade: used by the (ungated) graph module.
 pub(crate) use bypass::{bypass_ratelimit, bypass_verify, require_scope, scope_denied};
@@ -137,7 +141,6 @@ pub fn router(state: AppState) -> Router {
             "/v1/transactions/:tx_id/rollback",
             post(transactions::rollback_transaction),
         )
-        .route("/v1/admin/raw", post(admin::execute_raw_admin))
         .route("/v1/admin/migrate", post(admin::apply_migration_admin))
         .route("/v1/admin/rotate", post(admin::rotate_credential_admin))
         .route("/v1/admin/evict-verify", post(admin::evict_verify_admin))
@@ -149,6 +152,16 @@ pub fn router(state: AppState) -> Router {
     // internal route, and only exists when DATA_PLANE_PROBE=1.
     if probe::enabled() {
         internal = internal.route("/v1/probe", post(probe::probe));
+    }
+    if state.config.admin_raw_enabled {
+        tracing::warn!(target: "admin_raw", "admin raw route mounted (RN5), tenant-control only");
+        internal = internal.route(
+            "/v1/admin/raw",
+            post(admin::execute_raw_admin).route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                admin_raw::require_tenant_control,
+            )),
+        );
     }
     let internal = internal.route_layer(axum::middleware::from_fn_with_state(
         state.clone(),

@@ -42,6 +42,7 @@ fn key_of(class: CallerClass) -> &'static str {
 
 async fn serve(policy: CallerPolicyMode, inbound: InboundAuthMode, legacy: &str) -> String {
     let mut config = ServerConfig::from_env();
+    config.admin_raw_enabled = true;
     config.internal_service_token = legacy.into();
     config.inbound_auth = InboundAuth {
         mode: inbound,
@@ -120,7 +121,7 @@ async fn k9_the_prev_key_of_each_caller_still_verifies() {
 #[tokio::test]
 async fn k1_off_judges_no_class_and_caller_keys_only_add_to_g1a() {
     let off = serve(CallerPolicyMode::Off, InboundAuthMode::Off, LEGACY).await;
-    assert!(![401, 403].contains(&post(&off, "/v1/admin/raw", "", "{}").await));
+    assert!(![401, 403].contains(&post(&off, "/v1/admin/migrate", "", "{}").await));
     assert!(![401, 403].contains(&post(&off, "/v1/query", LEGACY, "{}").await));
     let g1a = serve(CallerPolicyMode::Off, InboundAuthMode::Enforce, "").await;
     assert_eq!(post(&g1a, "/v1/query", "", "{}").await, 401);
@@ -131,7 +132,7 @@ async fn k1_off_judges_no_class_and_caller_keys_only_add_to_g1a() {
 async fn k7_shadow_serves_what_enforce_refuses() {
     let base = serve(CallerPolicyMode::Shadow, InboundAuthMode::Off, LEGACY).await;
     assert!(![401, 403].contains(&post(&base, "/v1/query", LEGACY, "{}").await));
-    assert!(![401, 403].contains(&post(&base, "/v1/admin/raw", QR, "{}").await));
+    assert!(![401, 403].contains(&post(&base, "/v1/admin/migrate", QR, "{}").await));
 }
 
 /// Accepts and drops every connection, counting them.

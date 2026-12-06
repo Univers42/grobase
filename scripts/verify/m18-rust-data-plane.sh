@@ -93,13 +93,18 @@ grep -rq "identity tenant does not match mount tenant" "${ROUTER_DIR}/crates/dat
   fail "tenant/mount guard missing"
 mounted "/v1/transactions" ||
   fail "transaction session contract routes missing"
-# Post-audit additions: real PG transactions, admin raw + migrate, in-Rust
+# Post-audit additions: real PG transactions, admin migrate, in-Rust
 # ABAC evaluator. Assert each route is mounted; engine-level overrides for
 # raw + migrate must also delegate through SharedPool.
 mounted "/v1/transactions/:tx_id/execute" ||
   fail "POST /v1/transactions/:tx_id/execute route missing"
-mounted "/v1/admin/raw" ||
-  fail "/v1/admin/raw route missing"
+# RN5 (ADR 0090): admin/raw exists only inside the DATA_PLANE_ADMIN_RAW branch.
+find "${ROUTER_DIR}/crates/data-plane-server/src/routes" -name mod.rs -exec cat {} + |
+  tr -d ' \t\n' | grep -qE 'ifstate\.config\.admin_raw_enabled\{[^}]*\.route\("/v1/admin/raw"' ||
+  fail "/v1/admin/raw must be mounted only when DATA_PLANE_ADMIN_RAW=1"
+[[ "$(find "${ROUTER_DIR}/crates/data-plane-server/src/routes" -name '*.rs' -exec cat {} + |
+  tr -d ' \t\n' | grep -oF '.route("/v1/admin/raw"' | wc -l)" -eq 1 ]] ||
+  fail "/v1/admin/raw is mounted outside the DATA_PLANE_ADMIN_RAW branch"
 mounted "/v1/admin/migrate" ||
   fail "/v1/admin/migrate route missing"
 mounted "/v1/admin/rotate" ||
@@ -292,21 +297,22 @@ pass "cargo check passed"
 # adapter doesn't dispatch. Runs the no-lying unit tests so a regression (e.g.
 # re-adding mongo transactions, or advertising batch with no Batch arm) fails
 # the milestone, not just `cargo test` run by hand.
-step "running capability-honesty + planner + plan (G6) + credential (G8) tests (no-lying gate)"
+step "running capability-honesty + planner + plan (G6) + credential (G8) + admin/raw (RN5) tests"
 if command -v cargo >/dev/null 2>&1; then
   (cd "${ROUTER_DIR}" && cargo test -p data-plane-pool capability_honesty:: &&
     cargo test -p data-plane-core planner:: &&
     cargo test -p data-plane-core plan:: &&
-    cargo test -p data-plane-pool credential::)
+    cargo test -p data-plane-pool credential:: &&
+    cargo test -p data-plane-server rn5_)
 else
   docker run --rm \
     -v "${REPO_ROOT}/${ROUTER_DIR}:/work" \
     -w /work \
     -u "$(id -u):$(id -g)" \
     mirror.gcr.io/library/rust:1.96-slim-bookworm@sha256:e18a79fc84dfcfc3ab5ba72290398a644c135c97eaa881447fddc354ee4701a3 \
-    sh -c "cargo test -p data-plane-pool capability_honesty:: && cargo test -p data-plane-core planner:: && cargo test -p data-plane-core plan:: && cargo test -p data-plane-pool credential::"
+    sh -c "cargo test -p data-plane-pool capability_honesty:: && cargo test -p data-plane-core planner:: && cargo test -p data-plane-core plan:: && cargo test -p data-plane-pool credential:: && cargo test -p data-plane-server rn5_"
 fi
-pass "capability descriptors match dispatch reality + G6 routing + G8 credential providers verified"
+pass "capability descriptors match dispatch reality + G6 routing + G8 credential providers + RN5 admin/raw gate verified"
 
 if [[ ${LIVE} -eq 1 ]]; then
   command -v docker >/dev/null 2>&1 || fail "docker required for --live mode"
@@ -321,9 +327,13 @@ if [[ ${LIVE} -eq 1 ]]; then
   echo "${body}" | grep -q '"mysql"' || fail "capabilities missing mysql (R7)"
   echo "${body}" | grep -q '"redis"' || fail "capabilities missing redis (R8)"
   echo "${body}" | grep -q '"http"' || fail "capabilities missing http (R8)"
+  raw=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+    -d '{}' "http://127.0.0.1:${DATA_PLANE_RUST_PORT:-4011}/v1/admin/raw") ||
+    fail "live /v1/admin/raw probe failed"
+  [[ "${raw}" == "404" ]] || fail "live /v1/admin/raw answered ${raw}, want 404 (RN5)"
   docker compose -f "${COMPOSE_FILE}" --profile rust-data-plane stop data-plane-router-rust >/dev/null
   docker compose -f "${COMPOSE_FILE}" --profile rust-data-plane rm -f data-plane-router-rust >/dev/null
-  pass "live Rust data-plane-router capabilities endpoint works"
+  pass "live Rust data-plane-router capabilities endpoint works, /v1/admin/raw is 404"
 fi
 
 green "[M18] OK - Rust data-plane migration scaffold verified"

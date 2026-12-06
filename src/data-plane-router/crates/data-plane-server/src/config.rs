@@ -97,6 +97,9 @@ pub struct ServerConfig {
     /// path is untouched, so this is pure shadow until explicitly enabled and
     /// parity-proven. From `DATA_PLANE_BYPASS_ENABLED` (`1`/`true`/`on`).
     pub bypass_enabled: bool,
+    /// RN5 (ADR 0090): mounts `/v1/admin/raw`, tenant-control only. Default
+    /// OFF. From `DATA_PLANE_ADMIN_RAW` (exactly `1`).
+    pub admin_raw_enabled: bool,
     /// G1a — who may call the internal `/v1/*` routes (`routes/inbound_auth.rs`).
     /// From `DATA_PLANE_INBOUND_AUTH` (`off` default, `shadow`, `enforce`).
     pub inbound_auth: InboundAuth,
@@ -370,6 +373,10 @@ impl ServerConfig {
             inbound_auth: InboundAuth::from_env(),
             caller_policy: CallerPolicy::from_env(),
             dial_guard: DialGuardMode::parse(&read_env(DIAL_GUARD_KEY, "")).unwrap_or_default(),
+            admin_raw_enabled: crate::routes::admin_raw_enabled_by(&read_env(
+                crate::routes::ADMIN_RAW_KEY,
+                "",
+            )),
             bypass_enabled: matches!(
                 read_env("DATA_PLANE_BYPASS_ENABLED", "false")
                     .to_lowercase()
@@ -562,6 +569,7 @@ impl std::fmt::Debug for ServerConfig {
                 &redact(&self.internal_service_token),
             )
             .field("bypass_enabled", &self.bypass_enabled)
+            .field("admin_raw_enabled", &self.admin_raw_enabled)
             .field("inbound_auth", &self.inbound_auth)
             .field("caller_policy", &self.caller_policy)
             .field("dial_guard", &self.dial_guard)
