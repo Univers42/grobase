@@ -88,8 +88,8 @@ start_pg() {
   docker run -d --name "${PG}" --network "${NET}" \
     -e POSTGRES_PASSWORD="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" "${PG_IMAGE}" >/dev/null
   # Over TCP: the image's init server is socket-only and stops after answering (see m259).
-  local i
-  for i in $(seq 1 60); do
+  local _
+  for _ in $(seq 1 60); do
     docker exec "${PG}" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null && sql 'SELECT 1' >/dev/null 2>&1 && return 0
     sleep 1
   done
