@@ -16,7 +16,7 @@ kong_scratch_start() {
     -v "${KONG_SCRATCH_CONF:-${root}/infra/docker/services/kong/conf/kong.yml}:/etc/kong/kong.yml.tmpl:ro" \
     -v "${root}/infra/docker/services/kong/render-kong-config.sh:/etc/kong/render-kong-config.sh:ro" \
     -e KONG_DATABASE=off -e KONG_DECLARATIVE_CONFIG=/tmp/kong.yml -e KONG_NGINX_WORKER_PROCESSES=1 \
-    -e KONG_MEM_CACHE_SIZE=64m -e KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES=cjson.safe \
+    -e KONG_STATUS_LISTEN=127.0.0.1:8100 -e KONG_MEM_CACHE_SIZE=64m -e KONG_UNTRUSTED_LUA_SANDBOX_REQUIRES=cjson.safe \
     -e KONG_PUBLIC_API_KEY=scratch-anon -e KONG_SERVICE_API_KEY=scratch-service -e KONG_CORS_ORIGIN_DEV_LIST= \
     -e KONG_CORS_ORIGIN_APP=https://app.example -e KONG_CORS_ORIGIN_PLAYGROUND=https://app.example \
     -e KONG_CORS_ORIGIN_STUDIO=https://app.example -e KONG_CORS_ORIGIN_FRONTEND=https://app.example \
@@ -26,12 +26,16 @@ kong_scratch_start() {
       exec /docker-entrypoint.sh kong docker-start' >/dev/null
 }
 
-# kong_scratch_wait waits up to 60 s for Kong $1's proxy :8000 to accept a
-# connection; returns 1 (after printing its last log lines) if it never does.
+# kong_scratch_wait waits up to 60 s for Kong $1 to answer 200 on /status/ready
+# (status listener :8100); returns 1 (after printing its last log lines) if it
+# never does. A TCP accept on :8000 is not readiness: the kernel completes the
+# handshake before every worker has its router and plugins iterator. m229's first
+# mutant failed once on CI (run 48047916068) in ~4 s against ~6 s for the others,
+# consistent with probing that gap (not reproduced locally: 0/8 races).
 kong_scratch_wait() {
   local _
   for _ in $(seq 1 60); do
-    docker exec "$1" bash -c 'exec 3<>/dev/tcp/127.0.0.1/8000' 2>/dev/null && return 0
+    [ "$(kong_scratch_status "$1" 8100 /status/ready)" = 200 ] && return 0
     sleep 1
   done
   docker logs "$1" 2>&1 | tail -n3 >&2
