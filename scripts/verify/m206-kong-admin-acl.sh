@@ -157,6 +157,33 @@ assert_orchestrator_cross_paths_closed() {
   ok "${n} orchestrator cross/admin paths: Kong's 404 no Route matched, service key included"
 }
 
+# send prints the proxy's raw answer to method $1 of path $2 with apikey $3.
+send() { kong_scratch_send "${K}" 8000 "$1" "$2" "apikey: $3"; }
+
+# code_of prints just the HTTP status of send "$@".
+code_of() { send "$@" | head -n1 | tr -d '\r' | awk '{ print $2 }'; }
+
+# assert_functions_admin proves ADR 0090 RN3: deploy and delete of an edge
+# function take only the service key, and list/read/invoke refuse a caller
+# with no JWT instead of falling back to the anonymous consumer.
+assert_functions_admin() {
+  local m p
+  for m in "POST /functions/v1" "POST /functions/v1/" "DELETE /functions/v1/fn"; do
+    p="${m#* }"
+    m="${m%% *}"
+    [ "$(code_of "${m}" "${p}" scratch-anon)" = 403 ] || fail "${m} ${p}: anon key not refused with 403"
+    send "${m}" "${p}" scratch-anon | grep -q 'cannot consume this service' || fail "${m} ${p}: the 403 is not the acl's"
+    ! send "${m}" "${p}" scratch-service | grep -Eq 'cannot consume this service|Unauthorized' ||
+      fail "${m} ${p}: service key refused"
+  done
+  for m in "GET /functions/v1" "GET /functions/v1/fn" "POST /functions/v1/fn/invoke"; do
+    p="${m#* }"
+    m="${m%% *}"
+    [ "$(code_of "${m}" "${p}" scratch-anon)" = 401 ] || fail "${m} ${p}: anon key without a JWT not refused with 401"
+  done
+  ok "functions: deploy/delete acl baas-admin (anon 403, service key passes); list/read/invoke need a JWT (401)"
+}
+
 command -v jq >/dev/null || fail "jq is required"
 printf '\033[0;36m[M206] throwaway kong: ip-restricted routes need the service_role key\033[0m\n'
 IMG="$(kong_image)"
@@ -170,4 +197,5 @@ assert_acl
 assert_service_only
 assert_otp_request_gated
 assert_orchestrator_cross_paths_closed
+assert_functions_admin
 printf '\033[0;32m[M206] PASS — no internal-only Kong route is open to the public anon key\033[0m\n'

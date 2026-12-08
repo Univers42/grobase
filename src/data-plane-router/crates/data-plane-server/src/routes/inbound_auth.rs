@@ -27,10 +27,10 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::Response;
 use data_plane_pool::service_auth::{
-    hmac_mode, prev_service_token, service_auth_skew, ServiceAuthDenial, SignedRequest,
+    hmac_mode, prev_service_token, service_auth_skew, ServiceAuthDenial,
 };
 
-use super::caller_keys::{CallerClass, CallerPolicyMode};
+use super::caller_keys::{caller_class, CallerClass, CallerPolicyMode};
 use super::caller_policy;
 use super::helpers::api_err;
 use super::state::AppState;
@@ -40,7 +40,7 @@ pub(crate) const INBOUND_AUTH_KEY: &str = "DATA_PLANE_INBOUND_AUTH";
 /// The signature covers the whole body, so it must be buffered. 2 MiB is axum's
 /// default extractor limit: every handler behind this layer already refuses a
 /// larger body, so the cap rejects nothing that used to be served.
-const MAX_SIGNED_BODY: usize = 2 * 1024 * 1024;
+pub(super) const MAX_SIGNED_BODY: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InboundAuthMode {
@@ -137,13 +137,7 @@ pub(super) async fn require_service_auth(
 /// The class is identified once and judged by both rollouts, G1a first.
 fn refusal(state: &AppState, parts: &Parts, body: &[u8]) -> Option<Response> {
     let (auth, policy) = (&state.config.inbound_auth, &state.config.caller_policy);
-    let signed = SignedRequest {
-        method: parts.method.as_str(),
-        path: parts.uri.path(),
-        body,
-    };
-    let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
-    let class = policy.identify(&state.config.internal_service_token, auth, header, &signed);
+    let class = caller_class(state, parts, body);
     let route = parts
         .extensions
         .get::<MatchedPath>()

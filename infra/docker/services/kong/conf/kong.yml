@@ -1070,8 +1070,40 @@ services:
   - name: functions
     url: http://functions-runtime:3060/v1/functions
     routes:
+      # ADR 0090 RN3 (live 2026-12-06): deploy (POST /functions/v1) and delete need
+      # the baas-admin group (service_role key); list/read/invoke need a verified
+      # JWT, the anonymous consumer is refused.
+      - name: functions-admin-create
+        paths: [~/functions/v1/?$]
+        methods: [POST]
+        strip_path: true
+        plugins:
+          - name: key-auth
+            config:
+              key_names: [apikey]
+              hide_credentials: false
+          - name: acl
+            config: { allow: [baas-admin], hide_groups_header: true }
+          - name: rate-limiting
+            config: { policy: local, limit_by: ip, minute: 120, hour: 3000 }
+          - name: request-size-limiting
+            config: { allowed_payload_size: 512, size_unit: kilobytes }
+      - name: functions-admin-delete
+        paths: [/functions/v1]
+        methods: [DELETE]
+        strip_path: true
+        plugins:
+          - name: key-auth
+            config:
+              key_names: [apikey]
+              hide_credentials: false
+          - name: acl
+            config: { allow: [baas-admin], hide_groups_header: true }
+          - name: rate-limiting
+            config: { policy: local, limit_by: ip, minute: 120, hour: 3000 }
       - name: functions-routes
         paths: [/functions/v1]
+        methods: [GET, HEAD, POST, OPTIONS]
         strip_path: true
         plugins:
           - name: key-auth
@@ -1084,7 +1116,6 @@ services:
               key_claim_name: iss
               claims_to_verify: [exp]
               run_on_preflight: false
-              anonymous: __KONG_ANON_UUID__
           - name: rate-limiting
             config:
               policy: local

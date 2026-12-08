@@ -61,7 +61,7 @@ needed_key() {
   kong) echo KONG_SERVICE_API_KEY ;;
   studio) echo POSTGRES_DB ;;
   pg-meta) echo PG_META_DB_HOST ;;
-  gotrue) echo GOTRUE_DISABLE_SIGNUP ;;
+  gotrue) echo GOTRUE_SITE_URL ;; # prod pins GOTRUE_DISABLE_SIGNUP (ADR 0090 RN4)
   postgrest) echo PGRST_DB_URI ;;
   adapter-registry-go | tenant-control | orchestrator | function-scheduler | webhook-dispatcher | data-plane-router-rust) echo GROBASE_ENV ;;
   realtime) echo REALTIME_ALLOWED_ORIGINS ;;

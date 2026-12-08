@@ -33,6 +33,7 @@ const RAW_BODY: &[u8] = br#"{"identity":{"tenant_id":"t1"},"sql":"select 1"}"#;
 
 async fn serve_enforced() -> String {
     let mut config = ServerConfig::from_env();
+    config.admin_raw_enabled = true;
     config.internal_service_token = TOKEN.into();
     config.inbound_auth = InboundAuth {
         mode: InboundAuthMode::Enforce,
@@ -87,8 +88,8 @@ async fn m243_a_plain_token_or_a_signature_for_another_body_is_401() {
 #[tokio::test]
 async fn m243_a_signed_admin_call_reaches_the_handler() {
     let base = serve_enforced().await;
-    let sig = compute_service_auth(TOKEN, "POST", "/v1/admin/raw", RAW_BODY);
-    let status = post_status(&format!("{base}/v1/admin/raw"), Some(sig), RAW_BODY).await;
+    let sig = compute_service_auth(TOKEN, "POST", "/v1/admin/migrate", RAW_BODY);
+    let status = post_status(&format!("{base}/v1/admin/migrate"), Some(sig), RAW_BODY).await;
     assert_ne!(status, 401, "a signed call was refused");
 }
 

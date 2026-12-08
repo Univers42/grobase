@@ -23,7 +23,7 @@ Already true and worth protecting:
 - **Strategy pattern done right** — `AppState::new` registers one `Arc<dyn EngineAdapter>` per engine into `DefaultPoolRegistry`; adding an engine touches one line (`routes.rs`).
 - **Pools are keyed by `DatabaseMount::pool_key()`** = `tenant/project/id/engine/credential_version` — so credential rotation naturally forks a new pool and old ones drain.
 - **Cross-tenant guards** — `validate_identity_mount` rejects when `identity.tenant_id != mount.tenant_id`; transactions check the opener's tenant before resuming a `tx_id`.
-- **Admin surface exists** — `/v1/admin/raw` (DDL/aggregations, `service_role`/`admin`-gated) and `/v1/admin/migrate` (atomic per-tenant migration with a `_baas_migrations` marker) close the "full DB control" gap the audit flagged.
+- **Admin surface exists** — `/v1/admin/raw` (DDL/aggregations, `service_role`/`admin`-gated; unmounted unless `DATA_PLANE_ADMIN_RAW=1`, then tenant-control key only — RN5, ADR 0090) and `/v1/admin/migrate` (atomic per-tenant migration with a `_baas_migrations` marker) close the "full DB control" gap the audit flagged.
 - **Optional in-Rust PDP** — `/v1/permissions/decide` runs a local ABAC evaluator when `DATA_PLANE_PERMISSION_BUNDLE` is set, else 503 → caller falls back to permission-engine HTTP.
 
 ---

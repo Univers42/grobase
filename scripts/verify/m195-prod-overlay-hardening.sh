@@ -6,7 +6,8 @@
 #                                                                              #
 #  STATIC  base and base+prod rendered with every profile (`--profile '*'`,    #
 #          realtime and tenant-control are profile-gated) as JSON:             #
-#    gotrue  GOTRUE_MAILER_AUTOCONFIRM=false, GOTRUE_PASSWORD_MIN_LENGTH=12    #
+#    gotrue  GOTRUE_MAILER_AUTOCONFIRM=false, GOTRUE_DISABLE_SIGNUP=true      #
+#            (ADR 0090 RN4), GOTRUE_PASSWORD_MIN_LENGTH=12                    #
 #    kong    KONG_STATUS_LISTEN=0.0.0.0:8001, KONG_ADMIN_LISTEN=off,           #
 #            KONG_ADMIN_GUI_LISTEN=off; the base env map merged, not replaced; #
 #            no 8001/8002/8444 publish; healthcheck still asks :8000 (m187);   #
@@ -149,6 +150,7 @@ static_realtime_mode() {
 static_overlay() {
   local j="${T}/prod.json" b="${T}/base.json"
   expect_val "${j}" '.services.gotrue.environment.GOTRUE_MAILER_AUTOCONFIRM' false
+  expect_val "${j}" '.services.gotrue.environment.GOTRUE_DISABLE_SIGNUP' true
   expect_val "${j}" '.services.gotrue.environment.GOTRUE_PASSWORD_MIN_LENGTH' 12
   expect_val "${j}" '.services.kong.environment.KONG_STATUS_LISTEN' 0.0.0.0:8001
   expect_val "${j}" '.services.kong.environment.KONG_ADMIN_LISTEN' off
@@ -159,7 +161,7 @@ static_overlay() {
     | ($b[0].services[$s].environment | keys) - ($p[0].services[$s].environment | keys)]
     | flatten | length == 0' >/dev/null ||
     fail "overlay replaced a base env map (gotrue/kong/storage-router/query-router keys lost)"
-  ok "gotrue autoconfirm=false min_length=12; kong status 0.0.0.0:8001, admin off, gui off; base env maps merged"
+  ok "gotrue autoconfirm=false signup off min_length=12; kong status 0.0.0.0:8001, admin off, gui off; base env maps merged"
 }
 
 # guards_on asserts in rendered file $1 that each TS guard flag is "1" on the
@@ -481,7 +483,7 @@ dynamic_kong() {
 
 [ -f .env ] || fail ".env missing: compose cannot render (env_file: [.env]). Mint it: make env (CI: FORCE=1 bash scripts/env/generate-env.sh .env)"
 command -v jq >/dev/null || fail "jq is required"
-unset GOTRUE_MAILER_AUTOCONFIRM GOTRUE_PASSWORD_MIN_LENGTH KONG_STATUS_LISTEN KONG_ADMIN_LISTEN \
+unset GOTRUE_MAILER_AUTOCONFIRM GOTRUE_DISABLE_SIGNUP GOTRUE_PASSWORD_MIN_LENGTH KONG_STATUS_LISTEN KONG_ADMIN_LISTEN \
   KONG_ADMIN_GUI_LISTEN REALTIME_NAMESPACE_FALLBACK TENANT_CONTROL_VERIFY_CACHE_TTL_MS \
   IDENTITY_HEADER_MODE TENANT_HEADER_IDENTITY_HMAC SECURITY_MODE KONG_CORS_ORIGIN_DEV_LIST \
   PROD_IDENTITY_HEADER_MODE STORAGE_IDENTITY_HEADER_MODE

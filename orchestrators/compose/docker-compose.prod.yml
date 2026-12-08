@@ -27,6 +27,9 @@
 #     (auth-api.yml), which swallows the mail, so nobody could ever confirm.
 #     Breaks any public /signup-then-use flow. Users created through
 #     /auth/v1/admin/users with email_confirm:true are unaffected.
+#   • GOTRUE_DISABLE_SIGNUP=true (ADR 0090 RN4): public /signup answers
+#     "Signups not allowed"; accounts come from /auth/v1/admin/users (service
+#     key). Dev and CI keep signup through the base file and their own .env.
 #   • GOTRUE_PASSWORD_MIN_LENGTH=12: rejects the <12-char demo passwords some
 #     seed scripts use (e.g. osionos-collaborators, Acme#2026).
 #   • Kong Admin API + Kong Manager OFF: nothing may configure Kong at runtime
@@ -103,6 +106,7 @@ services:
     ports: !reset []
     environment:
       GOTRUE_MAILER_AUTOCONFIRM: "false"
+      GOTRUE_DISABLE_SIGNUP: "true"
       GOTRUE_PASSWORD_MIN_LENGTH: "12"
   postgrest:
     ports: !reset []

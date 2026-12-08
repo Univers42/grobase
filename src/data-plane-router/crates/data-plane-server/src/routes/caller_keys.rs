@@ -17,9 +17,11 @@
 //! out (`off` default, `shadow`, `enforce`) independently of
 //! `DATA_PLANE_INBOUND_AUTH`.
 
+use axum::http::request::Parts;
 use data_plane_pool::service_auth::{KeyRing, ServiceAuthDenial, SignedRequest};
 
 use super::inbound_auth::{InboundAuth, InboundAuthMode};
+use super::state::AppState;
 use crate::environment::{CallerKeyProblem, ConfigError};
 
 pub(crate) const CALLER_POLICY_KEY: &str = "DATA_PLANE_CALLER_POLICY";
@@ -182,6 +184,27 @@ impl CallerPolicy {
         }
         Ok(())
     }
+}
+
+/// The class of the key that signed this request, whatever the rollout modes.
+pub(super) fn caller_class(
+    state: &AppState,
+    parts: &Parts,
+    body: &[u8],
+) -> Result<CallerClass, ServiceAuthDenial> {
+    let signed = SignedRequest {
+        method: parts.method.as_str(),
+        path: parts.uri.path(),
+        body,
+    };
+    let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
+    let config = &state.config;
+    config.caller_policy.identify(
+        &config.internal_service_token,
+        &config.inbound_auth,
+        header,
+        &signed,
+    )
 }
 
 fn refuse(key: &'static str, problem: CallerKeyProblem) -> Result<(), ConfigError> {

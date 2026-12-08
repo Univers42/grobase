@@ -14,7 +14,8 @@
 # M56 — Functions DX live e2e gate (A2). Proves, against the RUNNING mini-baas
 # stack through the gateway, that the edge-functions feature is actually live:
 #
-#   1. deploy/invoke   POST /functions/v1 stores a tenant's source (JWT path);
+#   1. deploy/invoke   POST /functions/v1 stores a tenant's source (service key,
+#                      ADR 0090 RN3);
 #                      GET lists it; POST .../invoke runs it in a Deno worker
 #                      and returns the handler's body.
 #   2. per-fn secrets  POST /admin/v1/function-secrets stores an encrypted
@@ -66,7 +67,7 @@ cleanup() {
   # then let the lib soft-delete the tenant.
   for fn in echofn secretfn trigfn; do
     curl -s -o /dev/null -X DELETE "${KONG}/functions/v1/${fn}" \
-      -H "apikey: ${ANON}" -H "Authorization: Bearer ${JWT}" 2>/dev/null || true
+      -H "apikey: ${SVC}" -H "Authorization: Bearer ${JWT}" 2>/dev/null || true
   done
   if [[ -n "${TRIGGER_ID:-}" ]]; then
     curl -s -o /dev/null -X DELETE "${KONG}/admin/v1/function-triggers/${TRIGGER_ID}" \
@@ -144,7 +145,7 @@ deploy() { # name codefile
   local body
   body="$(python3 -c 'import json,sys;print(json.dumps({"name":sys.argv[1],"code":open(sys.argv[2]).read()}))' "$1" "$2")"
   printf '%s' "${body}" >"${TMP}/body.json"
-  as_user POST /functions/v1 -H 'Content-Type: application/json' --data-binary @"${TMP}/body.json"
+  as_admin POST /functions/v1 -H 'Content-Type: application/json' --data-binary @"${TMP}/body.json"
 }
 
 # ── 1) deploy / list / invoke ────────────────────────────────────────────────
@@ -268,11 +269,15 @@ nhas '"name":"echofn"' "foreign user must not see our functions"
 nhas '"name":"echofn"' "forged X-Baas-Tenant-Id must not reveal our functions"
 ok "functions namespaced per user — foreign JWT (even forging our tenant) sees nothing"
 
-# ── 6) anon-only (no JWT) is rejected ────────────────────────────────────────
-step "6/6 anon-key-only (no JWT) deploy is rejected"
+# ── 6) deploy needs the service key (ADR 0090 RN3) ───────────────────────────
+step "6/6 anon-key and user-JWT deploys are refused by the acl"
 code="$(curl -s -o /tmp/m56.json -w '%{http_code}' -X POST "${KONG}/functions/v1" \
   -H "apikey: ${ANON}" -H 'Content-Type: application/json' -d '{"name":"nope","code":"export default()=>({})"}')"
-[[ "${code}" == "401" ]] || fail "anon-only deploy should be 401, got ${code} — $(head -c 200 /tmp/m56.json)"
-ok "no identity → 401 (functions require an authenticated user)"
+[[ "${code}" == "403" ]] || fail "anon-only deploy should be 403, got ${code} — $(head -c 200 /tmp/m56.json)"
+code="$(as_user POST /functions/v1 -H 'Content-Type: application/json' -d '{"name":"nope","code":"export default()=>({})"}')"
+[[ "${code}" == "403" ]] || fail "user-JWT deploy should be 403, got ${code} — $(head -c 200 /tmp/m56.json)"
+[[ "$(curl -s -o /dev/null -w '%{http_code}' "${KONG}/functions/v1" -H "apikey: ${ANON}")" == "401" ]] ||
+  fail "list without a JWT should be 401 (no anonymous fallback)"
+ok "deploy: anon key 403, user JWT 403 (acl baas-admin); list without a JWT 401"
 
 green "[M56] ALL GATES GREEN — functions DX fully live: deploy/invoke · per-fn secrets · DB-event trigger firing (+cross-tenant no-fire) · schedule CRUD · tenant isolation (+forged-header) · anon-reject"
