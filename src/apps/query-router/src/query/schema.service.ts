@@ -106,10 +106,8 @@ export class SchemaService {
     const cached = this.readCache(cacheKey);
     if (cached) return cached;
 
-    const { engine, connection_string, isolation, revision } = await this.query.resolveConnection(
-      dbId,
-      tenantId,
-    );
+    const { engine, connection_string, isolation, revision, plane } =
+      await this.query.resolveConnection(dbId, tenantId);
     const ctx: RustProxyContext = {
       databaseId: dbId,
       engine,
@@ -121,6 +119,7 @@ export class SchemaService {
       credentialVersion: credentialVersionFor(revision),
       connectionString: connection_string,
       isolation,
+      plane,
     };
     const descriptor = await this.rustProxy.describeSchema(ctx);
     const capabilities = await this.capabilitiesFor(engine);
@@ -177,10 +176,8 @@ export class SchemaService {
       column = await this.composeAlterTarget(dbId, userId, dto, identity);
     }
 
-    const { engine, connection_string, isolation, revision } = await this.query.resolveConnection(
-      dbId,
-      tenantId,
-    );
+    const { engine, connection_string, isolation, revision, plane } =
+      await this.query.resolveConnection(dbId, tenantId);
     const ctx: RustProxyContext = {
       databaseId: dbId,
       engine,
@@ -192,6 +189,7 @@ export class SchemaService {
       credentialVersion: credentialVersionFor(revision),
       connectionString: connection_string,
       isolation,
+      plane,
     };
     const ddl: RustSchemaDdlRequest = {
       op: dto.op,

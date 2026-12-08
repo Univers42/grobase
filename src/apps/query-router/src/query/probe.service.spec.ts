@@ -51,6 +51,22 @@ describe('ProbeService', () => {
     jest.restoreAllMocks();
   });
 
+  it('H6: an external mount is probed with its plane, cached under a plane-aware key', async () => {
+    const { service, query, proxy } = build({ mount: { plane: 'external' } });
+    await service.probe('db-1', 'user-1', { tenantId: 't-1' } as never);
+    expect(proxy.probe).toHaveBeenCalledWith(expect.objectContaining({ plane: 'external' }));
+
+    // Same tenant, db and revision but another plane must not hit that entry.
+    query.resolveConnection.mockImplementationOnce(async () => ({
+      engine: 'postgresql',
+      connection_string: 'postgres://example/db',
+      isolation: 'shared_rls',
+      revision: 1,
+    }));
+    await service.probe('db-1', 'user-1', { tenantId: 't-1' } as never);
+    expect(proxy.probe).toHaveBeenCalledTimes(2);
+  });
+
   it('returns {dbId, engine, server_version, tls} for a network mount, never the DSN', async () => {
     const { service, query, proxy } = build({ mount: { location: 'network' } });
     const result = await service.probe('db-1', 'user-1', { tenantId: 't-1' } as never);

@@ -67,6 +67,10 @@ export interface AdapterResponse {
   // Descriptor classifier's placement of the mount's DSN (network|platform|file|memory|unknown;
   // absent for cred-ref mounts) — the live probe hides a "platform" mount's version.
   location?: string;
+  // H6 (ADR 0089): which data plane dials this mount. Absent or 'internal' =
+  // plane 1; 'external' = the egress-fenced plane 2 (always forwarded to Rust,
+  // never dialled by a TS adapter). Any other value fails closed in the proxy.
+  plane?: string;
 }
 
 export interface EngineDescriptor {
@@ -423,7 +427,7 @@ export class QueryService implements OnModuleInit {
       );
     }
 
-    const { engine, connection_string, isolation, capability_overrides, revision } =
+    const { engine, connection_string, isolation, capability_overrides, revision, plane } =
       await this.fetchConnection(dbId, tenantId);
     // Per-instance subject for B3 conditions: the row id the caller is acting
     // on (filter.id). Inert unless PERMISSION_CONDITIONS_ENABLED is on.
@@ -463,7 +467,7 @@ export class QueryService implements OnModuleInit {
     };
 
     let result: QueryResult;
-    if (this.rustProxy.shouldForward(engine)) {
+    if (this.rustProxy.shouldForward(engine, plane)) {
       this.logger.debug(`[rust-forward] ${engine}.${resource}.${op}`);
       result = await this.rustProxy.execute(
         {
@@ -481,6 +485,7 @@ export class QueryService implements OnModuleInit {
           isolation,
           capabilityOverrides: capability_overrides,
           requestId: context.requestId,
+          plane,
         },
         resource,
         op,
@@ -552,7 +557,7 @@ export class QueryService implements OnModuleInit {
   ): Promise<TxnResult> {
     const identity = context.identity;
     const tenantId = identity?.tenantId ?? userId;
-    const { engine, connection_string, isolation, capability_overrides, revision } =
+    const { engine, connection_string, isolation, capability_overrides, revision, plane } =
       await this.fetchConnection(dbId, tenantId);
 
     // Authorize every op BEFORE opening the transaction — fail the batch closed.
@@ -581,6 +586,7 @@ export class QueryService implements OnModuleInit {
       isolation,
       capabilityOverrides: capability_overrides,
       requestId: context.requestId,
+      plane,
     };
 
     const results = await this.runTransaction(proxyCtx, ops);
@@ -879,12 +885,12 @@ export class QueryService implements OnModuleInit {
   }
 
   async listTables(dbId: string, userId: string, identity?: VerifiedRequestIdentity) {
-    const { engine, connection_string, revision } = await this.fetchConnection(
+    const { engine, connection_string, revision, plane } = await this.fetchConnection(
       dbId,
       identity?.tenantId ?? userId,
     );
     let resources: string[];
-    if (this.rustProxy.shouldForward(engine)) {
+    if (this.rustProxy.shouldForward(engine, plane)) {
       const schema = await this.rustProxy.describeSchema({
         databaseId: dbId,
         engine,
@@ -897,6 +903,7 @@ export class QueryService implements OnModuleInit {
         credentialReference: dbId,
         credentialVersion: credentialVersionFor(revision),
         connectionString: connection_string,
+        plane,
       });
       resources = schema.tables.map((t) => t.name);
     } else {

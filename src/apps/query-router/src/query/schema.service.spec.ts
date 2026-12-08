@@ -298,6 +298,31 @@ describe('SchemaService', () => {
       );
     });
 
+    it('H6: describe and DDL carry an external mount plane to the proxy', async () => {
+      const { service, proxy, query } = build();
+      const external = async () => ({
+        engine: 'postgresql',
+        connection_string: 'postgres://example/db',
+        isolation: 'shared_rls',
+        plane: 'external',
+      });
+      query.resolveConnection.mockImplementation(external);
+      await service.describe('db-9', 'user-1', identity);
+      await service.applyDdl(
+        'db-9',
+        'user-1',
+        {
+          op: 'add_column',
+          table: 'orders',
+          column: { name: 'q', normalized_type: 'text' },
+        } as never,
+        identity,
+      );
+      const plane = expect.objectContaining({ plane: 'external' });
+      expect(proxy.describeSchema).toHaveBeenCalledWith(plane);
+      expect(proxy.applySchemaDdl).toHaveBeenCalledWith(plane, expect.anything());
+    });
+
     it('alter_column_type composes the FULL target def, preserving current attributes', async () => {
       const { service, proxy } = build();
       // current `status` column: nullable=false, default=null, enum ['pending','paid']

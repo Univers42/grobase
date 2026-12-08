@@ -3,7 +3,13 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
-import { of } from 'rxjs';
+import {
+  BadGatewayException,
+  ForbiddenException,
+  InternalServerErrorException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { of, throwError } from 'rxjs';
 import { computeServiceAuth } from '@mini-baas/common';
 import {
   assertOriginOnly,
@@ -145,5 +151,134 @@ describe('postJson signs the bytes it sends', () => {
     const { http, sent } = capture();
     await make({}, http).execute(context, 'notes', 'list', {} as never);
     expect(Object.keys(sent[0].headers)).toEqual(['Content-Type']);
+  });
+});
+
+// H6 RM12/RM13: an external row goes to plane 2 or nowhere — never plane 1.
+describe('upstream selection by plane', () => {
+  const saved = { mode: process.env.SERVICE_TOKEN_MODE };
+  afterEach(() => {
+    if (saved.mode === undefined) delete process.env.SERVICE_TOKEN_MODE;
+    else process.env.SERVICE_TOKEN_MODE = saved.mode;
+  });
+
+  type Sent = { url: string; body: unknown; headers: Record<string, string> };
+  function capture(fail = false): { http: unknown; sent: Sent[] } {
+    const sent: Sent[] = [];
+    const http = {
+      post: (url: string, body: unknown, opts: { headers: Record<string, string> }) => {
+        sent.push({ url, body, headers: opts.headers });
+        if (fail) return throwError(() => new Error('connect ECONNREFUSED'));
+        return of({ data: { rows: [], affected_rows: 0 } });
+      },
+    };
+    return { http, sent };
+  }
+  const base: RustProxyContext = {
+    databaseId: 'db1',
+    engine: 'postgresql',
+    tenantId: 't1',
+    userId: 'u1',
+    credentialReference: 'ref',
+    credentialVersion: '1',
+    connectionString: 'postgres://example/db',
+  };
+  const external = { ...base, plane: 'external' };
+  const on = {
+    H6_EXTERNAL_PLANE: 'on',
+    DATA_PLANE_EXTERNAL_URL: 'http://data-plane-external:4011',
+    DATA_PLANE_KEY_QUERY_ROUTER: 'p1-key',
+    DATA_PLANE_EXTERNAL_KEY_QUERY_ROUTER: 'p2-key',
+  };
+  const run = (env: Record<string, string>, ctx: RustProxyContext, fail = false) => {
+    const { http, sent } = capture(fail);
+    return { sent, done: make(env, http).execute(ctx, 'notes', 'list', {} as never) };
+  };
+
+  it('an internal or plane-less row stays on plane 1 with the plane-1 key', async () => {
+    process.env.SERVICE_TOKEN_MODE = 'hmac';
+    for (const ctx of [base, { ...base, plane: 'internal' }]) {
+      const { sent, done } = run(on, ctx);
+      await done;
+      const ts = Number(sent[0].headers['X-Service-Auth'].split('.')[1]);
+      expect(sent[0].url).toBe('http://data-plane-router-rust:4011/v1/query');
+      expect(sent[0].headers['X-Service-Auth']).toBe(
+        computeServiceAuth('p1-key', 'POST', '/v1/query', sent[0].body as string, ts),
+      );
+    }
+  });
+
+  it('an external row goes to plane 2, signed with the plane-2 key', async () => {
+    process.env.SERVICE_TOKEN_MODE = 'hmac';
+    const { sent, done } = run(on, external);
+    await done;
+    const ts = Number(sent[0].headers['X-Service-Auth'].split('.')[1]);
+    expect(sent[0].url).toBe('http://data-plane-external:4011/v1/query');
+    expect(sent[0].headers['X-Service-Auth']).toBe(
+      computeServiceAuth('p2-key', 'POST', '/v1/query', sent[0].body as string, ts),
+    );
+  });
+
+  it('never signs a plane-2 call with the plane-1 key', async () => {
+    process.env.SERVICE_TOKEN_MODE = 'hmac';
+    const env: Record<string, string> = { ...on };
+    delete env.DATA_PLANE_EXTERNAL_KEY_QUERY_ROUTER;
+    const { sent, done } = run(env, external);
+    await done;
+    expect(sent[0].headers['X-Service-Auth']).toBeUndefined();
+    expect(sent[0].headers['X-Service-Token']).toBeUndefined();
+  });
+
+  it('flag off (anything but exactly "on"): 403 and nothing is sent', async () => {
+    for (const flag of [undefined, 'off', 'ON', '1', 'true']) {
+      const env: Record<string, string> = { ...on };
+      if (flag === undefined) delete env.H6_EXTERNAL_PLANE;
+      else env.H6_EXTERNAL_PLANE = flag;
+      const { sent, done } = run(env, external);
+      await expect(done).rejects.toBeInstanceOf(ForbiddenException);
+      expect(sent).toHaveLength(0);
+    }
+  });
+
+  it('flag on but no plane-2 URL: 503, and no fallback to plane 1', async () => {
+    const env: Record<string, string> = { ...on };
+    delete env.DATA_PLANE_EXTERNAL_URL;
+    const { sent, done } = run(env, external);
+    await expect(done).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('an unknown plane: 500 and nothing is sent', async () => {
+    for (const plane of ['', 'External', 'plane3']) {
+      const { sent, done } = run(on, { ...base, plane });
+      await expect(done).rejects.toBeInstanceOf(InternalServerErrorException);
+      expect(sent).toHaveLength(0);
+    }
+  });
+
+  it('plane 2 unreachable: 502 after one plane-2 attempt, never a plane-1 retry', async () => {
+    const { sent, done } = run(on, external, true);
+    await expect(done).rejects.toBeInstanceOf(BadGatewayException);
+    expect(sent.map((s) => s.url)).toEqual(['http://data-plane-external:4011/v1/query']);
+  });
+
+  it('a refused probe keeps its status instead of collapsing to 502', async () => {
+    const { http, sent } = capture();
+    const done = make({ ...on, H6_EXTERNAL_PLANE: 'off' }, http).probe(external);
+    await expect(done).rejects.toBeInstanceOf(ForbiddenException);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('an external row is always forwarded, even with forwarding off for its engine', () => {
+    const proxy = make({ RUST_DATA_PLANE_FORWARD: '0' });
+    expect(proxy.shouldForward('postgresql')).toBe(false);
+    expect(proxy.shouldForward('postgresql', 'external')).toBe(true);
+    expect(proxy.shouldForward('mysql', 'external')).toBe(true);
+  });
+
+  it('refuses a plane-2 URL that is not an origin', () => {
+    expect(() => make({ DATA_PLANE_EXTERNAL_URL: 'http://dp2:4011/x' })).toThrow(
+      /must be an origin/,
+    );
   });
 });
