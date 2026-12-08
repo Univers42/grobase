@@ -39,6 +39,12 @@ networks:
 services:
   query-router:
     networks: [dp2-ingress]
+    environment:
+      # RM13: only the exact value "on" routes external rows; anything else is 403.
+      H6_EXTERNAL_PLANE: ${H6_EXTERNAL_PLANE:-off}
+      DATA_PLANE_EXTERNAL_URL: http://data-plane-external:4011
+      # Same secret plane 2 verifies as DATA_PLANE_KEY_QUERY_ROUTER; never plane 1's key.
+      DATA_PLANE_EXTERNAL_KEY_QUERY_ROUTER: ${DP2_KEY_QUERY_ROUTER:-}
 
   data-plane-external:
     image: ghcr.io/univers42/grobase-data-plane-router:latest-dynamodb # pull-fallback (built from ./build context below)
