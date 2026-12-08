@@ -34,13 +34,16 @@ export interface SqlRoResult {
  * connection cannot reproduce. A mount that opted into `read_scoped` (migration
  * 070, `capability_overrides.read_scoped`) is refused too, whatever its isolation.
  * So is a mount with no inline DSN (a Vault cred-ref mount returns ""): node-pg
- * would otherwise fall back to its default host, localhost:5432.
+ * would otherwise fall back to its default host, localhost:5432. A mount on any
+ * plane but plane 1 (H6, ADR 0089) is refused: this pool dials from the
+ * query-router's own network, which is exactly what plane 2 exists to fence.
  */
 function servesRawSql(mount: AdapterResponse): boolean {
   const readScoped = mount.capability_overrides?.read_scoped;
   const unscoped = mount.isolation?.trim() === UNSCOPED_ISOLATION;
   const hasDsn = (mount.connection_string ?? '').trim() !== '';
-  return unscoped && hasDsn && (readScoped === undefined || readScoped === false);
+  const onPlaneOne = mount.plane === undefined || mount.plane === 'internal';
+  return onPlaneOne && unscoped && hasDsn && (readScoped === undefined || readScoped === false);
 }
 
 /** Collapse a mount-lookup 404 into the bare 404 so it never names the dbId. */

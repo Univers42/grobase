@@ -90,6 +90,7 @@ mod tls;
 pub use credential::{
     AdapterRegistryProvider, CredentialProvider, ProviderConfig, ProviderRegistry, VaultProvider,
 };
+pub use dial_guard::operator::{install_operator_deny, operator_denied, DIAL_DENY_CIDRS_KEY};
 pub use dial_guard::{DialGuardMode, DIAL_GUARD_KEY};
 #[cfg(feature = "dynamodb")]
 pub use dynamodb::DynamoEngineAdapter;

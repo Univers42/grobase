@@ -11,9 +11,12 @@
 /* ************************************************************************** */
 
 use crate::environment::{ConfigError, Environment, ENVIRONMENT_KEY};
+use crate::role::{
+    external_violations, internal_names_resolving, Role, EXTERNAL_MSSQL_KEY, ROLE_KEY,
+};
 use crate::routes::{CallerPolicy, CallerPolicyMode, InboundAuth, InboundAuthMode};
 use crate::routes::{CALLER_POLICY_KEY, INBOUND_AUTH_KEY};
-use data_plane_pool::{DialGuardMode, DIAL_GUARD_KEY};
+use data_plane_pool::{install_operator_deny, DialGuardMode, DIAL_DENY_CIDRS_KEY, DIAL_GUARD_KEY};
 
 #[derive(Clone)]
 pub struct ServerConfig {
@@ -111,6 +114,11 @@ pub struct ServerConfig {
     /// denied address (ADR 0019). From `DATA_PLANE_DIAL_GUARD` (`off` default,
     /// `shadow`, `enforce`).
     pub dial_guard: DialGuardMode,
+    /// H6 (ADR 0089) — plane 1 (`internal`, default) or the read-only plane 2
+    /// (`external`). From `DATA_PLANE_ROLE`; `role.rs` holds the startup fence.
+    pub role: Role,
+    /// H6 — plane 2 may dial `mssql` only when `DATA_PLANE_EXTERNAL_MSSQL=1`.
+    pub external_mssql: bool,
     /// Phase D — apply ABAC field masks in the Rust data path (cutover prep).
     /// OFF by default (the query-router still masks → byte-parity); flip ON
     /// (`DATA_PLANE_APPLY_MASKS=1`) once the query-router's mask is removed.
@@ -264,11 +272,18 @@ impl ServerConfig {
         if CallerPolicyMode::parse(&read_env(CALLER_POLICY_KEY, "")).is_none() {
             return Err(ConfigError::UnknownCallerPolicyMode);
         }
+        check_role()?;
+        install_operator_deny(&read_env(DIAL_DENY_CIDRS_KEY, ""))
+            .map_err(|position| ConfigError::DialDenyCidrs { position })?;
         let config = Self::from_env();
         let legacy = (
             &config.internal_service_token,
             &config.inbound_auth.prev_token,
         );
+        if config.role == Role::External {
+            config.caller_policy.validate_external()?;
+            return Ok(config);
+        }
         config.caller_policy.validate(legacy.0, legacy.1)?;
         config.require_secrets(environment, cfg!(not(feature = "nano")))?;
         Ok(config)
@@ -377,6 +392,8 @@ impl ServerConfig {
                 crate::routes::ADMIN_RAW_KEY,
                 "",
             )),
+            role: Role::parse(&read_env(ROLE_KEY, "")).unwrap_or_default(),
+            external_mssql: read_env(EXTERNAL_MSSQL_KEY, "") == "1",
             bypass_enabled: matches!(
                 read_env("DATA_PLANE_BYPASS_ENABLED", "false")
                     .to_lowercase()
@@ -573,6 +590,8 @@ impl std::fmt::Debug for ServerConfig {
             .field("inbound_auth", &self.inbound_auth)
             .field("caller_policy", &self.caller_policy)
             .field("dial_guard", &self.dial_guard)
+            .field("role", &self.role)
+            .field("external_mssql", &self.external_mssql)
             .field("metering", &self.metering)
             .field("metering_flush_ms", &self.metering_flush_ms)
             // A Redis URL can embed credentials (redis://user:pass@host) — redact
@@ -597,6 +616,30 @@ fn redact(secret: &str) -> &'static str {
         ""
     } else {
         "<redacted>"
+    }
+}
+
+/// H6 startup fence: an unknown role refuses; `external` refuses on any
+/// unfenced setting or any plane-1 name that resolves (`role.rs`).
+fn check_role() -> Result<(), ConfigError> {
+    let role = Role::parse(&read_env(ROLE_KEY, "")).ok_or(ConfigError::UnknownRole)?;
+    if role == Role::Internal {
+        return Ok(());
+    }
+    let vars = std::env::vars_os().map(|(k, v)| {
+        (
+            k.to_string_lossy().into_owned(),
+            v.to_string_lossy().into_owned(),
+        )
+    });
+    let mut violations = external_violations(vars);
+    if violations.is_empty() {
+        violations = internal_names_resolving();
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(ConfigError::ExternalRole { violations })
     }
 }
 
@@ -814,5 +857,28 @@ mod tests {
             "K8: enforce with no caller keys refuses to start"
         );
         std::env::remove_var(CALLER_POLICY_KEY);
+        std::env::set_var(ROLE_KEY, "externall");
+        assert_eq!(
+            ServerConfig::try_from_env().err(),
+            Some(ConfigError::UnknownRole),
+            "H6: a role typo must not read as internal"
+        );
+        std::env::set_var(ROLE_KEY, "external");
+        let Some(ConfigError::ExternalRole { violations }) = ServerConfig::try_from_env().err()
+        else {
+            panic!("H6 RM1: external with plane-1 defaults must refuse");
+        };
+        assert!(violations
+            .iter()
+            .any(|v| v == "DATA_PLANE_DIAL_GUARD must be enforce"));
+        std::env::remove_var(ROLE_KEY);
+        std::env::set_var(DIAL_DENY_CIDRS_KEY, "203.0.113.7, wan.example");
+        assert_eq!(
+            ServerConfig::try_from_env().err(),
+            Some(ConfigError::DialDenyCidrs { position: 2 })
+        );
+        std::env::remove_var(DIAL_DENY_CIDRS_KEY);
+        let internal = ServerConfig::try_from_env().expect("unset role is internal");
+        assert_eq!(internal.role, Role::Internal);
     }
 }

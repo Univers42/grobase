@@ -184,7 +184,7 @@ describe('QueryService forwards the mount revision as the Rust pool key', () => 
       { publishRowChanged: jest.fn(async () => undefined) } as unknown as RealtimePublisherService,
       { runForWrite: jest.fn(async () => undefined) } as unknown as AutomationsService,
     );
-    return { service, seen };
+    return { service, seen, rustProxy };
   }
 
   it('sends r3 when /connect reports revision 3', async () => {
@@ -216,5 +216,39 @@ describe('QueryService forwards the mount revision as the Rust pool key', () => 
       { identity },
     );
     expect(seen[0]?.credentialVersion).toBe('live');
+  });
+
+  // H6 RM12: the plane from /connect picks the upstream inside the proxy, and an
+  // external row is forwarded whatever the engine allowlist says.
+  it('carries the external plane into the proxy context and the forward decision', async () => {
+    const { service, seen, rustProxy } = build({
+      engine: 'postgresql',
+      connection_string: 'postgres://example/db',
+      plane: 'external',
+    });
+    await service.executeQuery(
+      'db-1',
+      'notes',
+      'api-key:k-1',
+      Object.assign(new ExecuteQueryDto(), { op: 'list' }),
+      { identity },
+    );
+    expect(rustProxy.shouldForward).toHaveBeenCalledWith('postgresql', 'external');
+    expect(seen[0]?.plane).toBe('external');
+  });
+
+  it('leaves the plane unset for a plane-1 row (registry omits it)', async () => {
+    const { service, seen } = build({
+      engine: 'postgresql',
+      connection_string: 'postgres://example/db',
+    });
+    await service.executeQuery(
+      'db-1',
+      'notes',
+      'api-key:k-1',
+      Object.assign(new ExecuteQueryDto(), { op: 'list' }),
+      { identity },
+    );
+    expect(seen[0]?.plane).toBeUndefined();
   });
 });

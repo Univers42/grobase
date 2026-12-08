@@ -172,6 +172,17 @@ describe('SqlRoService', () => {
     });
   });
 
+  // H6: raw SQL dials from this process (plane 1's network); an external row
+  // may only be dialled from plane 2.
+  it.each(['external', 'plane3', ''])(
+    'own tenant_owned mount on plane %p → bare 404, no connection opened',
+    async (plane) => {
+      const query = queryDouble({ [`${OWN}:${DB}`]: ownedMount({ plane }) });
+      await expectBare404(build(query, '1').run(DB, OWN, SELECT));
+      expect(Pool).not.toHaveBeenCalled();
+    },
+  );
+
   it('own read_scoped mount → bare 404, no connection opened', async () => {
     const readScoped = ownedMount({ capability_overrides: { read_scoped: true } });
     const query = queryDouble({ [`${OWN}:${DB}`]: readScoped });

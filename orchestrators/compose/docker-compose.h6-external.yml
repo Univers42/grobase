@@ -1,0 +1,91 @@
+# docker-compose.h6-external.yml — plane 2, the external data plane (H6, ADR 0089)
+# ============================================================================
+# data-plane-external is the same router image as plane 1, started with
+# DATA_PLANE_ROLE=external: read-only routes, the dial guard, inbound auth and
+# the caller policy all enforced, and it refuses to start if anything that
+# reaches the platform is configured (role.rs). It dials customer databases.
+#
+#   dp2-ingress  internal (no gateway): query-router + data-plane-external only.
+#                The one inbound path; Kong is not a member.
+#   dp2-egress   plane 2's only route out, a fixed subnet and a fixed bridge
+#                name (br-dp2) so the host chain H6-DP2 can match it
+#                (scripts/security/h6-dp2-firewall.sh). Nothing else attaches.
+#
+# Plane 2 is not on mini-baas, so platform service names do not resolve there.
+# It holds one key: DP2_KEY_QUERY_ROUTER, distinct from plane 1's
+# DATA_PLANE_KEY_QUERY_ROUTER. Unset keys and an empty deny list are not
+# refused here (the lint renders without them); the process refuses to start.
+#
+# Opt in: COMPOSE_OVERRIDES=orchestrators/compose/docker-compose.h6-external.yml
+# and `--profile h6-external`. Off: scripts/security/h6-dp2-rollback.sh.
+
+networks:
+  dp2-ingress:
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: dp2-in0
+  dp2-egress:
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: br-dp2
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        # RM3: re-check that the subnet is free on the target host at deploy.
+        - subnet: ${DP2_EGRESS_SUBNET:-172.31.250.0/24}
+
+services:
+  query-router:
+    networks: [dp2-ingress]
+    environment:
+      # RM13: only the exact value "on" routes external rows; anything else is 403.
+      H6_EXTERNAL_PLANE: ${H6_EXTERNAL_PLANE:-off}
+      DATA_PLANE_EXTERNAL_URL: http://data-plane-external:4011
+      # Same secret plane 2 verifies as DATA_PLANE_KEY_QUERY_ROUTER; never plane 1's key.
+      DATA_PLANE_EXTERNAL_KEY_QUERY_ROUTER: ${DP2_KEY_QUERY_ROUTER:-}
+
+  data-plane-external:
+    image: ghcr.io/univers42/grobase-data-plane-router:latest-dynamodb # pull-fallback (built from ./build context below)
+    build:
+      context: ./src/data-plane-router
+      dockerfile: Dockerfile
+      args:
+        DATA_PLANE_FEATURES: --features dynamodb
+    profiles: [h6-external]
+    container_name: mini-baas-data-plane-external
+    restart: unless-stopped
+    networks: [dp2-ingress, dp2-egress]
+    dns: ["${DP2_RESOLVER_A:-1.1.1.1}", "${DP2_RESOLVER_B:-9.9.9.9}"]
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: 1
+    cap_drop: [ALL]
+    read_only: true
+    security_opt:
+      - "no-new-privileges:true"
+    environment:
+      DATA_PLANE_ROLE: external
+      DATA_PLANE_DIAL_GUARD: enforce
+      DATA_PLANE_INBOUND_AUTH: enforce
+      DATA_PLANE_CALLER_POLICY: enforce
+      # Per-request HMAC, never the bare key on the wire; not overridable.
+      SERVICE_TOKEN_MODE: hmac
+      DATA_PLANE_PROBE: 1
+      # The host's WAN address (and any other operator range) — RM6 hairpin.
+      DATA_PLANE_DIAL_DENY_CIDRS: ${DP2_DIAL_DENY_CIDRS:-}
+      DATA_PLANE_KEY_QUERY_ROUTER: ${DP2_KEY_QUERY_ROUTER:-}
+      DATA_PLANE_EXTERNAL_MSSQL: ${DP2_EXTERNAL_MSSQL:-0}
+      DATA_PLANE_ROUTER_HOST: 0.0.0.0
+      DATA_PLANE_ROUTER_PORT: 4011
+      DATA_PLANE_ROUTER_PRODUCT_MODE: enabled
+      RUST_LOG: ${DP2_RUST_LOG:-info}
+    healthcheck:
+      test: ["CMD", "/app/data-plane-router", "--healthcheck"]
+      interval: 30s
+      start_interval: 2s
+      timeout: 3s
+      start_period: 30s
+      retries: 5
+    mem_limit: 128m
+    pids_limit: 128

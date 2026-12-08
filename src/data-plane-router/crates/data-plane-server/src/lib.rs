@@ -53,6 +53,7 @@ pub mod quota;
 pub mod ratelimit;
 #[cfg(feature = "ratelimit-redis")]
 mod redis_link;
+pub mod role;
 pub mod routes;
 pub mod server;
 pub mod signal;

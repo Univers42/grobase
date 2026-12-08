@@ -15,10 +15,13 @@ import {
   BadGatewayException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   HttpException,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -81,6 +84,15 @@ export interface RustProxyContext {
    *  join the same distributed trace as the gateway and this service. */
   requestId?: string;
   traceparent?: string;
+  /** H6: adapter-registry's `plane` for this mount. Absent or `internal` →
+   *  plane 1; `external` → plane 2 only (see {@link RustDataPlaneProxy.upstreamFor}). */
+  plane?: string;
+}
+
+/** Where one call goes and the key that signs it. */
+interface Upstream {
+  url: string;
+  key: string;
 }
 
 /** Cost-model hints carried in the Rust router's capability descriptor (G6).
@@ -206,6 +218,8 @@ export function assertOriginOnly(url: string): void {
 export class RustDataPlaneProxy {
   private readonly logger = new Logger(RustDataPlaneProxy.name);
   private readonly url: string;
+  private readonly externalUrl: string;
+  private readonly externalKey: string;
   private readonly forwardEnabled: boolean;
   private readonly forwardEngines: ReadonlySet<string>;
   private readonly timeoutMs: number;
@@ -222,7 +236,7 @@ export class RustDataPlaneProxy {
   private capsInFlight?: Promise<RustCapabilitiesResponse>;
 
   constructor(
-    config: ConfigService,
+    private readonly config: ConfigService,
     private readonly http: HttpService,
   ) {
     // internal/loopback only — not externally exposed
@@ -232,6 +246,11 @@ export class RustDataPlaneProxy {
       `${dataPlaneScheme}://data-plane-router-rust:4011`,
     );
     assertOriginOnly(this.url);
+    // H6 plane 2. Its own key: plane 2 verifies only DP2_KEY_QUERY_ROUTER, so the
+    // plane-1 key is never a fallback here.
+    this.externalUrl = config.get<string>('DATA_PLANE_EXTERNAL_URL', '') ?? '';
+    if (this.externalUrl) assertOriginOnly(this.externalUrl);
+    this.externalKey = config.get<string>('DATA_PLANE_EXTERNAL_KEY_QUERY_ROUTER', '') ?? '';
     this.forwardEnabled = ['1', 'true', 'on'].includes(
       (config.get<string>('RUST_DATA_PLANE_FORWARD', '0') ?? '0').toLowerCase(),
     );
@@ -251,9 +270,33 @@ export class RustDataPlaneProxy {
     this.capsTtlMs = Number(config.get<string>('QUERY_ROUTER_CAPS_CACHE_TTL_MS', '30000'));
   }
 
-  /** Returns true when the proxy should handle this `(engine)` instead of TS. */
-  shouldForward(engine: string): boolean {
+  /** Returns true when the proxy should handle this `(engine)` instead of TS.
+   *  An external row is always forwarded: a TS adapter would dial it from this
+   *  process, on plane 1's network (H6 RM12). */
+  shouldForward(engine: string, plane?: string): boolean {
+    if (plane === 'external') return true;
     return this.forwardEnabled && this.forwardEngines.has(engine.toLowerCase());
+  }
+
+  /**
+   * H6 RM12/RM13: pick the data plane for a mount. Fails closed — an external
+   * row is served by plane 2 or refused, never sent to plane 1. The flag is read
+   * per call and only the exact value `on` enables plane 2.
+   */
+  private upstreamFor(plane: string | undefined): Upstream {
+    if (plane === undefined || plane === 'internal') {
+      return { url: this.url, key: this.serviceToken };
+    }
+    if (plane !== 'external') {
+      throw new InternalServerErrorException('mount has an unknown data plane');
+    }
+    if (this.config.get<string>('H6_EXTERNAL_PLANE', 'off') !== 'on') {
+      throw new ForbiddenException('external databases are disabled');
+    }
+    if (!this.externalUrl) {
+      throw new ServiceUnavailableException('external data plane is not configured');
+    }
+    return { url: this.externalUrl, key: this.externalKey };
   }
 
   /**
@@ -282,7 +325,7 @@ export class RustDataPlaneProxy {
           timeout: this.timeoutMs,
           headers: {
             ...this.headersFor({} as RustProxyContext),
-            ...this.authHeaders('GET', '/v1/capabilities', ''),
+            ...this.authHeaders(this.serviceToken, 'GET', '/v1/capabilities', ''),
           },
         }),
       );
@@ -586,8 +629,13 @@ export class RustDataPlaneProxy {
   }
 
   /** Signed in hmac mode, the static token otherwise, nothing when unset. */
-  private authHeaders(method: string, path: string, body: string): Record<string, string> {
-    return this.serviceToken ? serviceAuthHeaders(this.serviceToken, method, path, body) : {};
+  private authHeaders(
+    key: string,
+    method: string,
+    path: string,
+    body: string,
+  ): Record<string, string> {
+    return key ? serviceAuthHeaders(key, method, path, body) : {};
   }
 
   /** POST JSON to the data plane, surfacing its 4xx (e.g. a capability/validation
@@ -609,14 +657,15 @@ export class RustDataPlaneProxy {
    *  letting the raw axios error propagate so a route that needs the upstream
    *  status (probe) can map it itself. */
   private async sendJson<T>(path: string, body: unknown, context: RustProxyContext): Promise<T> {
+    const upstream = this.upstreamFor(context.plane);
     // Serialized here, not by axios: the signature covers these exact bytes.
     const payload = JSON.stringify(body);
     const { data } = await firstValueFrom(
-      this.http.post<T>(`${this.url}${path}`, payload, {
+      this.http.post<T>(`${upstream.url}${path}`, payload, {
         timeout: this.timeoutMs,
         headers: {
           ...this.headersFor(context),
-          ...this.authHeaders('POST', path, payload),
+          ...this.authHeaders(upstream.key, 'POST', path, payload),
           'Content-Type': 'application/json',
         },
       }),
@@ -625,6 +674,8 @@ export class RustDataPlaneProxy {
   }
 
   private wrapError(error: unknown, label: string): Error {
+    // A refusal raised before the call (upstreamFor) already carries its status.
+    if (error instanceof HttpException) return error;
     const status =
       typeof error === 'object' && error !== null
         ? (

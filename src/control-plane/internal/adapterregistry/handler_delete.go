@@ -78,6 +78,14 @@ func writeRegisterError(w http.ResponseWriter, req RegisterDatabaseRequest, err 
 		httpx.WriteError(w, http.StatusForbidden, "engine_not_in_package", err.Error())
 	case errors.Is(err, ErrMountQuotaExceeded):
 		httpx.WriteError(w, http.StatusForbidden, "mount_quota_exceeded", err.Error())
+	case errors.Is(err, ErrExternalPlaneOff):
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "not found")
+	case errors.Is(err, ErrEngineNotAllowedExternal):
+		httpx.WriteError(w, http.StatusBadRequest, "engine_not_allowed_external", err.Error())
+	case errors.Is(err, ErrDynamoStaticKeysRequired):
+		httpx.WriteError(w, http.StatusBadRequest, "dynamo_static_keys_required", err.Error())
+	case errors.Is(err, ErrRedisTLSNotSupported):
+		httpx.WriteError(w, http.StatusBadRequest, "redis_tls_not_supported", err.Error())
 	default:
 		writeInternalError(w, err)
 	}
