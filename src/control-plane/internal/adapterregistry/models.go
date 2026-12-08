@@ -208,11 +208,16 @@ type RegisterResult struct {
 	Engine    string `json:"engine"`
 	Name      string `json:"name"`
 	CreatedAt string `json:"created_at"`
+	// Plane is "external" for a plane-2 mount; omitted otherwise (RM16 parity).
+	Plane string `json:"plane,omitempty"`
 }
 
 // ConnectionResult is the internal decrypt response for the data plane.
 type ConnectionResult struct {
 	Engine string `json:"engine"`
+	// Plane is "external" for a mount plane 2 dials; omitted for plane 1, so an
+	// internal mount's /connect body is unchanged by H6 (RM16).
+	Plane string `json:"plane,omitempty"`
 	// ConnectionString is the resolved inline DSN for an INLINE-credential mount.
 	// EMPTY for a cred-ref mount — the data plane must then resolve the DSN itself
 	// via its CredentialProvider registry using CredentialRef below (so a

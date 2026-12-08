@@ -608,7 +608,7 @@ jobs:
       - name: liveness follows PostgreSQL and MinIO
         run: bash scripts/verify/m192-pg-backup-liveness.sh
 
-  # ─── Standalone gates (m64 m81 m87 m183 m209 m259 m260) ───────
+  # ─── Standalone gates (m64 m81 m87 m183 m209 m259 m260 m272) ──
   # Each builds or starts its own throwaway containers; no stack needed.
   standalone-gates:
     name: Standalone gates (m64 m81 m87 m183 m209)
@@ -655,6 +655,16 @@ jobs:
         run: |
           bash scripts/verify/m259-audit-retention.sh
           bash scripts/verify/m259-audit-retention.sh --self-test
+
+      # Migration 096 on a scratch postgres: plane defaults to 'internal', only
+      # 'internal'/'external' pass the CHECK, a plane UPDATE is refused while a DSN
+      # change still bumps revision, and the DOWN block runs (H6 RM10, RM15, ADR 0089).
+      - name: tenant_databases plane column (m272)
+        env:
+          M272_PG_IMAGE: mirror.gcr.io/library/postgres:16-alpine
+        run: |
+          bash scripts/verify/m272-tenant-databases-plane.sh
+          bash scripts/verify/m272-tenant-databases-plane.sh --self-test
 
       # A rotation recreates the services instead of restarting them, so the new
       # .env value is what they run with, and a failed recreate is not hidden (grobase#75).

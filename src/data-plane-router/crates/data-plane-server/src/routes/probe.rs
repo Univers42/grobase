@@ -31,11 +31,13 @@ use super::state::AppState;
 /// Devil P2: mongo's server selection alone can take 30 s and postgres has no
 /// pool timeout, so the probe is cut off well before a caller would hang.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+// H6 RM1: plane 2 relies on the probe never holding a dial past 5 s.
+const _: () = assert!(PROBE_TIMEOUT.as_millis() <= 5000);
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct ProbeRequest {
     identity: RequestIdentity,
-    mount: DatabaseMount,
+    pub(super) mount: DatabaseMount,
 }
 
 pub(super) fn enabled() -> bool {

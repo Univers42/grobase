@@ -80,6 +80,13 @@ pub enum ConfigError {
         environment: Environment,
         keys: Vec<&'static str>,
     },
+    /// `DATA_PLANE_ROLE` is not `internal` or `external` (H6, ADR 0089).
+    UnknownRole,
+    /// The external role found an unfenced setting. Each line names a key or
+    /// a host name and the rule it breaks, never a value (`role.rs`).
+    ExternalRole { violations: Vec<String> },
+    /// `DATA_PLANE_DIAL_DENY_CIDRS` has a malformed entry at this position.
+    DialDenyCidrs { position: usize },
 }
 
 impl fmt::Display for ConfigError {
@@ -111,6 +118,21 @@ impl fmt::Display for ConfigError {
                 "missing required configuration: {} ({ENVIRONMENT_KEY}={})",
                 keys.join(", "),
                 environment.as_str()
+            ),
+            Self::UnknownRole => {
+                write!(
+                    f,
+                    "DATA_PLANE_ROLE is not a known role (allowed: internal, external)"
+                )
+            }
+            Self::ExternalRole { violations } => write!(
+                f,
+                "DATA_PLANE_ROLE=external refused: {}",
+                violations.join("; ")
+            ),
+            Self::DialDenyCidrs { position } => write!(
+                f,
+                "DATA_PLANE_DIAL_DENY_CIDRS entry {position} is not an ip or ip/prefix"
             ),
         }
     }

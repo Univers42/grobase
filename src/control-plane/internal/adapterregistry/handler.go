@@ -13,6 +13,7 @@
 package adapterregistry
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
@@ -49,6 +50,7 @@ type routes struct {
 func Mount(mux *http.ServeMux, svc *Service, serviceToken string, rotation *serviceauth.RotationNotice) {
 	rt := &routes{svc: svc, serviceToken: serviceToken, rotation: rotation}
 	mux.HandleFunc("POST /databases", rt.register)
+	mux.HandleFunc("POST /databases/external", rt.registerExternal)
 	mux.HandleFunc("GET /databases", rt.list)
 	mux.HandleFunc("GET /databases/{id}", rt.findOne)
 	mux.HandleFunc("GET /databases/{id}/connect", rt.connect)
@@ -62,6 +64,32 @@ func (rt *routes) register(w http.ResponseWriter, r *http.Request) {
 	if !rt.requireService(w, r) {
 		return
 	}
+	rt.registerWith(w, r, rt.svc.Register)
+}
+
+// registerExternal is POST /databases/external, the only writer of
+// plane='external' (H6). It stays mounted and answers 404 while
+// H6_EXTERNAL_PLANE is off: unmounted, GET /databases/{id} would match the
+// path and answer 405. It takes the strict service token, like connect.
+func (rt *routes) registerExternal(w http.ResponseWriter, r *http.Request) {
+	if !externalPlaneEnabled() {
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "not found")
+		return
+	}
+	if !rt.validServiceToken(r) {
+		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized", "service token required")
+		return
+	}
+	rt.registerWith(w, r, func(ctx context.Context, userID string, req RegisterDatabaseRequest) (RegisterResult, error) {
+		return rt.svc.RegisterExternal(ctx, userID, req)
+	})
+}
+
+type registerFunc func(ctx context.Context, userID string, req RegisterDatabaseRequest) (RegisterResult, error)
+
+// registerWith runs the register steps after the service-token check: caller
+// identity, body, validation, the store call, the error mapping.
+func (rt *routes) registerWith(w http.ResponseWriter, r *http.Request, store registerFunc) {
 	userID, ok := rt.requireUser(w, r)
 	if !ok {
 		return
@@ -75,7 +103,7 @@ func (rt *routes) register(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
-	res, err := rt.svc.Register(r.Context(), userID, req)
+	res, err := store(r.Context(), userID, req)
 	if err != nil {
 		writeRegisterError(w, req, err)
 		return

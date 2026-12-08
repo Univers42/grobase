@@ -39,10 +39,16 @@ type PatchDatabaseRequest struct {
 	Name             *string             `json:"name"`
 	ConnectionString *string             `json:"connection_string"`
 	CredentialRef    *CredentialRefInput `json:"credential_ref"`
+	// Plane is decoded only to be refused: a mount's plane is set at register
+	// and immutable (RM11; migration 096's trigger is the backstop).
+	Plane *string `json:"plane"`
 }
 
 // Validate distinguishes absent fields from explicitly empty values.
 func (r PatchDatabaseRequest) Validate() error {
+	if r.Plane != nil {
+		return fmt.Errorf("plane is immutable")
+	}
 	if r.Name == nil && r.ConnectionString == nil && r.CredentialRef == nil {
 		return fmt.Errorf("nothing to change")
 	}

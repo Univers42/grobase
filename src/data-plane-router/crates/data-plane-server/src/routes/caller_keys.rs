@@ -148,6 +148,20 @@ impl CallerPolicy {
     /// # Errors
     /// `ConfigError::CallerKey` naming the first variable that fails.
     pub fn validate(&self, legacy: &str, legacy_prev: &str) -> Result<(), ConfigError> {
+        self.check(legacy, legacy_prev, 2)
+    }
+
+    /// Plane 2 (`DATA_PLANE_ROLE=external`): only query-router calls it, so only
+    /// its key is required. The tenant-control and legacy keys sign to plane 1
+    /// and must stay off a host that dials the internet (`role.rs`).
+    ///
+    /// # Errors
+    /// `ConfigError::CallerKey` naming the first variable that fails.
+    pub fn validate_external(&self) -> Result<(), ConfigError> {
+        self.check("", "", 1)
+    }
+
+    fn check(&self, legacy: &str, legacy_prev: &str, required: usize) -> Result<(), ConfigError> {
         let policy_on = self.mode != CallerPolicyMode::Off;
         let named = [
             (QUERY_ROUTER_KEY, self.query_router.as_str()),
@@ -156,7 +170,7 @@ impl CallerPolicy {
             (TENANT_CONTROL_PREV_KEY, self.tenant_control_prev.as_str()),
         ];
         for (at, (key, value)) in named.iter().enumerate() {
-            check_shape(key, value, policy_on && at < 2)?;
+            check_shape(key, value, policy_on && at < required)?;
         }
         if !policy_on {
             return Ok(());

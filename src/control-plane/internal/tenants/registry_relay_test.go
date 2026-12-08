@@ -84,11 +84,13 @@ func TestRegistryRelaySignsOpenRoutesForKongKey(t *testing.T) {
 	}
 }
 
-// connect, PATCH and DELETE never gain a signature from the Kong key alone.
+// connect, PATCH, DELETE and the H6 external register never gain a signature
+// from the Kong key alone.
 func TestRegistryRelayKeepsCallerOnlyRoutesUnsigned(t *testing.T) {
 	var seen registrySeen
 	mux := registryRelayMux(t, &seen)
 	for _, c := range []struct{ method, path string }{
+		{http.MethodPost, "/databases/external"},
 		{http.MethodGet, "/databases/m1/connect"},
 		{http.MethodPatch, "/databases/m1"},
 		{http.MethodDelete, "/databases/m1"},

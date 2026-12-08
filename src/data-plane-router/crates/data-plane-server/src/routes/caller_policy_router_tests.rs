@@ -26,10 +26,10 @@ use super::state::AppState;
 use super::{probe, router, CallerClass, InboundAuth, InboundAuthMode};
 use crate::config::ServerConfig;
 
-const LEGACY: &str = "legacy-shared-token-0123456789abcdef";
-const QR: &str = "query-router-key-0123456789abcdef0123";
+pub(super) const LEGACY: &str = "legacy-shared-token-0123456789abcdef";
+pub(super) const QR: &str = "query-router-key-0123456789abcdef0123";
 const QR_PREV: &str = "query-router-prev-0123456789abcdef01";
-const TC: &str = "tenant-control-key-0123456789abcdef01";
+pub(super) const TC: &str = "tenant-control-key-0123456789abcdef01";
 const TC_PREV: &str = "tenant-control-prev-0123456789abcdef";
 
 fn key_of(class: CallerClass) -> &'static str {
@@ -40,7 +40,11 @@ fn key_of(class: CallerClass) -> &'static str {
     }
 }
 
-async fn serve(policy: CallerPolicyMode, inbound: InboundAuthMode, legacy: &str) -> String {
+pub(super) fn config_for(
+    policy: CallerPolicyMode,
+    inbound: InboundAuthMode,
+    legacy: &str,
+) -> ServerConfig {
     let mut config = ServerConfig::from_env();
     config.internal_service_token = legacy.into();
     config.inbound_auth = InboundAuth {
@@ -56,6 +60,10 @@ async fn serve(policy: CallerPolicyMode, inbound: InboundAuthMode, legacy: &str)
         tenant_control: TC.into(),
         tenant_control_prev: TC_PREV.into(),
     };
+    config
+}
+
+pub(super) async fn serve_config(config: ServerConfig) -> String {
     let app = router(AppState::new(config));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -65,12 +73,16 @@ async fn serve(policy: CallerPolicyMode, inbound: InboundAuthMode, legacy: &str)
     format!("http://{addr}")
 }
 
+async fn serve(policy: CallerPolicyMode, inbound: InboundAuthMode, legacy: &str) -> String {
+    serve_config(config_for(policy, inbound, legacy)).await
+}
+
 async fn enforced() -> String {
     serve(CallerPolicyMode::Enforce, InboundAuthMode::Off, LEGACY).await
 }
 
 /// `key` empty sends no signature.
-async fn post(base: &str, path: &str, key: &str, body: &str) -> u16 {
+pub(super) async fn post(base: &str, path: &str, key: &str, body: &str) -> u16 {
     let mut req = reqwest::Client::new().post(format!("{base}{path}"));
     if !key.is_empty() {
         let signature = compute_service_auth(key, "POST", path, body.as_bytes());
@@ -135,7 +147,7 @@ async fn k7_shadow_serves_what_enforce_refuses() {
 }
 
 /// Accepts and drops every connection, counting them.
-async fn recording_listener() -> (u16, Arc<AtomicUsize>) {
+pub(super) async fn recording_listener() -> (u16, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -153,17 +165,17 @@ async fn recording_listener() -> (u16, Arc<AtomicUsize>) {
 
 /// The mount id follows the port: the registry keys pools by mount, so a
 /// second listener behind a reused id would never be dialled.
-fn inline_body(port: u16, tail: &str) -> String {
+pub(super) fn inline_body(port: u16, tail: &str) -> String {
     format!(
         r#"{{"identity":{{"tenant_id":"t1","user_id":"u1","roles":["service_role"],"source":"service_token"}},"mount":{{"id":"m{port}","tenant_id":"t1","engine":"postgresql","name":"db","credential_ref":{{"provider":"inline","reference":"db","version":"1"}},"inline_dsn":"postgres://u:p@127.0.0.1:{port}/db"}},{tail}}}"#
     )
 }
 
-const QUERY_TAIL: &str = r#""operation":{"op":"list","resource":"items"}"#;
+pub(super) const QUERY_TAIL: &str = r#""operation":{"op":"list","resource":"items"}"#;
 const MIGRATE_TAIL: &str = r#""name":"d1","statements":["select 1"]"#;
-const RAW_TAIL: &str = r#""sql":"select 1""#;
+pub(super) const RAW_TAIL: &str = r#""sql":"select 1""#;
 
-async fn connects_after(connects: &AtomicUsize) -> usize {
+pub(super) async fn connects_after(connects: &AtomicUsize) -> usize {
     tokio::time::sleep(Duration::from_millis(300)).await;
     connects.load(Ordering::SeqCst)
 }

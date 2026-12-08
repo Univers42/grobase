@@ -31,6 +31,9 @@ mod caller_policy;
 mod caller_policy_router_tests;
 #[cfg(test)]
 mod caller_policy_tests;
+mod external;
+#[cfg(test)]
+mod external_router_tests;
 mod health;
 mod helpers;
 mod inbound_auth;
@@ -100,6 +103,10 @@ fn cors_layer() -> CorsLayer {
 }
 
 pub fn router(state: AppState) -> Router {
+    // H6 (ADR 0089): plane 2 gets its own allowlisted surface, never plane 1's.
+    if state.config.role == crate::role::Role::External {
+        return external::external_router(state);
+    }
     let metrics_state = state.clone();
     // Phase 7: the direct front door is additive AND opt-in. It only exists when
     // DATA_PLANE_BYPASS_ENABLED=1; the internal /v1/query (query-router path) is

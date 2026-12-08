@@ -39,7 +39,7 @@ interface ProbeCacheEntry {
  * the Rust pool's connection for one mount, forwarded to the data plane's
  * `POST /v1/probe` via {@link RustDataPlaneProxy.probe}.
  *
- * Results are TTL-cached in-memory keyed by `${tenantId}:${dbId}:${revision}`
+ * Results are TTL-cached in-memory keyed by `${tenantId}:${dbId}:${revision}:${plane}`
  * (the revision forks the pool, so a rotation must not serve the old
  * connection's answer), capped at a fixed number of entries with simple
  * oldest-entry eviction. A static `DATA_PLANE_MOUNTS` entry is never probed
@@ -77,9 +77,9 @@ export class ProbeService {
       throw new NotFoundException(`Database mount '${dbId}' was not found for this tenant.`);
     }
     const tenantId = identity?.tenantId ?? userId;
-    const { engine, connection_string, isolation, revision, location } =
+    const { engine, connection_string, isolation, revision, location, plane } =
       await this.query.resolveConnection(dbId, tenantId);
-    const cacheKey = `${tenantId}:${dbId}:${revision ?? 1}`;
+    const cacheKey = `${tenantId}:${dbId}:${revision ?? 1}:${plane ?? 'internal'}`;
     const cached = this.readCache(cacheKey);
     if (cached) return cached;
     const ctx: RustProxyContext = {
@@ -93,6 +93,7 @@ export class ProbeService {
       credentialVersion: credentialVersionFor(revision),
       connectionString: connection_string,
       isolation,
+      plane,
     };
     const probe = await this.rustProxy.probe(ctx);
     const value: ProbeResponse = {
