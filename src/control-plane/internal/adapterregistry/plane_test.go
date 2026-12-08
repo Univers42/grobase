@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dlesieur/mini-baas/control-plane/internal/packages"
 	"github.com/dlesieur/mini-baas/control-plane/internal/serviceauth"
 )
 
@@ -218,5 +219,15 @@ func TestConnectionResultPlaneOnlyForExternal(t *testing.T) {
 	external, _ := json.Marshal(withPlane(ConnectionResult{Engine: "postgresql"}, mountRow{plane: planeExternal}))
 	if !strings.Contains(string(external), `"plane":"external"`) {
 		t.Fatalf("external /connect lacks plane: %s", external)
+	}
+}
+
+// RM14: RegisterExternal seals through the same sealCredential as plane 1
+// (register.go), so a max-tier tenant still cannot store a plaintext DSN.
+func TestMaxTierRefusesAPlaintextDsnBeforeSealing(t *testing.T) {
+	req := RegisterDatabaseRequest{Engine: "postgresql", ConnectionString: "postgres://u:" + canary + "@db.example.com/x"}
+	_, err := (&Service{}).sealCredential(t.Context(), req, true, packages.Package{SecurityMode: "max"})
+	if !errors.Is(err, ErrPlaintextDsnForbidden) {
+		t.Fatalf("err = %v, want ErrPlaintextDsnForbidden", err)
 	}
 }
