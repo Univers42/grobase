@@ -264,7 +264,10 @@ run_mutant_live() {
   } 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
   FAILED="${before}"
   docker rm -f "${TAG}-mut" >/dev/null 2>&1
-  grep -Eq "✗.*($3)" <<<"${report}"
+  grep -Eq "✗.*($3)" <<<"${report}" && return 0
+  # A miss for the wrong reason is only debuggable from what the probes saw.
+  sed 's/^/      /' <<<"${report}" >&2
+  return 1
 }
 
 command -v jq >/dev/null || skip "jq is required"

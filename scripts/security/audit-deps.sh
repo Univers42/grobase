@@ -46,10 +46,13 @@ trap 'rm -rf "${OUT}"' EXIT
 
 # gha_error TITLE FILE — under GitHub Actions, a ::error annotation naming the advisory ids
 # (or the first error line) in FILE, so a red run says why (annotations are public).
+# Only ids under a cargo-deny error[...] block count: its warning[advisory-not-detected]
+# blocks quote deny.toml ignores, which once put an unmatched ignore in the error title.
 gha_error() {
   [ "${GITHUB_ACTIONS:-}" = "true" ] || return 0
   local why
-  why="$(grep -oE '(RUSTSEC-[0-9]{4}-[0-9]{4}|GO-[0-9]{4}-[0-9]{4}|GHSA-[a-z0-9-]+)' "$2" | sort -u | tr '\n' ' ')"
+  why="$(awk '/^(error|warning|note|help)\[[a-z-]+\]/ { hdr = 1; keep = /^error\[/ } !hdr || keep' "$2" |
+    grep -oE '(RUSTSEC-[0-9]{4}-[0-9]{4}|GO-[0-9]{4}-[0-9]{4}|GHSA-[a-z0-9-]+)' | sort -u | tr '\n' ' ')"
   [ -n "${why}" ] || why="$(grep -m2 -iE 'error' "$2" | tr '\n' ' ' | cut -c1-300)"
   printf '::error title=%s::%s\n' "$1" "${why:-see job log}"
 }
