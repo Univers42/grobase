@@ -8,20 +8,31 @@ import (
 // TestBuildMountRowColumns pins the column layout of each credential mode to
 // the three hand-written INSERTs it replaced, value for value.
 func TestBuildMountRowColumns(t *testing.T) {
-	req := RegisterDatabaseRequest{Engine: "postgresql", Name: "n", ReadScoped: true,
-		CredentialRef: CredentialRefInput{Provider: "vault", Reference: "kv/x"}}
+	req := RegisterDatabaseRequest{
+		Engine: "postgresql", Name: "n", ReadScoped: true,
+		CredentialRef: CredentialRefInput{Provider: "vault", Reference: "kv/x"},
+	}
 	payload := EncryptedPayload{Encrypted: []byte{1}, IV: []byte{2}, Tag: []byte{3}, Salt: []byte{4}}
 	cases := []struct {
 		name string
 		plan mountPlan
 		cols string
 	}{
-		{"cred-ref", mountPlan{usingRef: true},
-			"tenant_id engine name cred_provider cred_reference cred_version isolation shared_resources read_scoped"},
-		{"cmek", mountPlan{usingCMEK: true, payload: payload, cmekWrap: []byte{5}, cmekKeyID: "k"},
-			"tenant_id engine name connection_enc connection_iv connection_tag cmek_wrapped_dek cmek_kms_key_id isolation shared_resources read_scoped"},
-		{"inline", mountPlan{payload: payload},
-			"tenant_id engine name connection_enc connection_iv connection_tag connection_salt isolation shared_resources read_scoped"},
+		{
+			"cred-ref",
+			mountPlan{usingRef: true},
+			"tenant_id engine name cred_provider cred_reference cred_version isolation shared_resources read_scoped",
+		},
+		{
+			"cmek",
+			mountPlan{usingCMEK: true, payload: payload, cmekWrap: []byte{5}, cmekKeyID: "k"},
+			"tenant_id engine name connection_enc connection_iv connection_tag cmek_wrapped_dek cmek_kms_key_id isolation shared_resources read_scoped",
+		},
+		{
+			"inline",
+			mountPlan{payload: payload},
+			"tenant_id engine name connection_enc connection_iv connection_tag connection_salt isolation shared_resources read_scoped",
+		},
 	}
 	for _, tc := range cases {
 		row, err := buildMountRow(mountInsert{userID: "u", req: req, isolation: "shared_rls", p: tc.plan})

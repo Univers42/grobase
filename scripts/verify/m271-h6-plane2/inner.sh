@@ -235,7 +235,10 @@ check_refusal() {
 }
 
 rules_digest() {
-  { iptables -S; ip6tables -S; } | grep 'h6-dp2' | sort | md5sum | cut -c1-12
+  {
+    iptables -S
+    ip6tables -S
+  } | grep 'h6-dp2' | sort | md5sum | cut -c1-12
 }
 
 check_restart() {
@@ -250,7 +253,10 @@ check_restart() {
   ok "dockerd back after ${i}s, plane 2 running"
   local fence jumps
   fence="$(bash "$FW" check 2>&1)"
-  jumps="$({ iptables -S; ip6tables -S; } | grep -c 'h6-dp2 jump')"
+  jumps="$({
+    iptables -S
+    ip6tables -S
+  } | grep -c 'h6-dp2 jump')"
   ((jumps == 4)) && ok "all 4 jumps survived the restart" || fail "jumps after restart: $jumps/4"
   # dockerd re-inserts its own `-j DOCKER-USER` at the head of FORWARD, so a jump
   # can be second behind it; the unit's `up` puts ours first again.
@@ -269,7 +275,10 @@ check_rollback() {
   iptables -L H6-DP2-IN >/dev/null 2>&1 && fail "H6-DP2-IN still present" || ok "H6-DP2-IN gone"
   ip6tables -L H6-DP2 >/dev/null 2>&1 && fail "v6 H6-DP2 still present" || ok "v6 H6-DP2 gone"
   local left
-  left="$({ iptables -S; ip6tables -S; } 2>/dev/null)"
+  left="$({
+    iptables -S
+    ip6tables -S
+  } 2>/dev/null)"
   grep -qF 'h6-dp2' <<<"$left" && fail "h6-dp2 rules left" || ok "no h6-dp2 rule left"
   [[ -z "$(docker ps -aq --filter name="$PLANE")" ]] && ok "plane 2 container gone" || fail "plane 2 container left"
   [[ -z "$(docker network ls -q --filter name=dp2-)" ]] && ok "dp2 networks gone" || fail "dp2 networks left"

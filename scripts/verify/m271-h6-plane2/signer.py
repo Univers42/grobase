@@ -21,8 +21,13 @@ def sign(key: str, method: str, path: str, body: bytes, ts: int) -> str:
     return f"v1.{ts}.{mac}"
 
 
-GOLDEN = "v1.1700000000.b2e684210cc7e80998388c89afe88d2fbd4fd9a7492289724f7fd3f15075189e"
-assert sign("test-token", "POST", "/v1/keys/verify", b'{"key":"abc"}', 1_700_000_000) == GOLDEN
+GOLDEN = (
+    "v1.1700000000.b2e684210cc7e80998388c89afe88d2fbd4fd9a7492289724f7fd3f15075189e"
+)
+assert (
+    sign("test-token", "POST", "/v1/keys/verify", b'{"key":"abc"}', 1_700_000_000)
+    == GOLDEN
+)
 
 
 def main() -> int:
@@ -33,7 +38,10 @@ def main() -> int:
     req = urllib.request.Request(base + path, data=body or None, method=method)
     req.add_header("content-type", "application/json")
     if not unsigned:
-        req.add_header("x-service-auth", sign(os.environ["DP2_KEY"], method, path, body, int(time.time())))
+        req.add_header(
+            "x-service-auth",
+            sign(os.environ["DP2_KEY"], method, path, body, int(time.time())),
+        )
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             status, text = resp.status, resp.read()

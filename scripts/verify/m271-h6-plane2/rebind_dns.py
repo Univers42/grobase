@@ -27,9 +27,17 @@ def reply(packet: bytes, served: int) -> tuple[bytes, int, str]:
     question = packet[12:end]
     flags_nx, flags_ok = 0x8183, 0x8180
     if name != NAME:
-        return packet[:2] + struct.pack("!HHHHH", flags_nx, 1, 0, 0, 0) + question, served, f"{name} NXDOMAIN"
+        return (
+            packet[:2] + struct.pack("!HHHHH", flags_nx, 1, 0, 0, 0) + question,
+            served,
+            f"{name} NXDOMAIN",
+        )
     if qtype != 1:
-        return packet[:2] + struct.pack("!HHHHH", flags_ok, 1, 0, 0, 0) + question, served, f"{name} type{qtype} empty"
+        return (
+            packet[:2] + struct.pack("!HHHHH", flags_ok, 1, 0, 0, 0) + question,
+            served,
+            f"{name} type{qtype} empty",
+        )
     addr = ANSWERS[served % 2]
     answer = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 0, 4) + addr
     header = packet[:2] + struct.pack("!HHHHH", flags_ok, 1, 1, 0, 0)

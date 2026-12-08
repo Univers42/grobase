@@ -178,8 +178,8 @@ cmd_check() {
 }
 
 case "${1:-}" in
-  up) cmd_up ;;
-  down) cmd_down ;;
-  check) cmd_check ;;
-  *) die "usage: $0 up|down|check" ;;
+up) cmd_up ;;
+down) cmd_down ;;
+check) cmd_check ;;
+*) die "usage: $0 up|down|check" ;;
 esac
