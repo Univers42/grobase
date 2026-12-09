@@ -255,10 +255,33 @@ fn ct_eq(a: &str, b: &str) -> bool {
 // ─── nano state ──────────────────────────────────────────────────────────────
 
 /// One mount entry in `NANO_MOUNTS` (`{"main":{"engine":"sqlite","dsn":"…"}}`).
+/// `isolation` is optional and parsed like a registry mount's: absent keeps the
+/// owner-scoped default; `"tenant_owned"` serves a database whose tables predate
+/// the platform (no `owner_id` injected or filtered).
 #[derive(Debug, Clone, Deserialize)]
 struct NanoMountSpec {
     engine: String,
     dsn: String,
+    #[serde(default)]
+    isolation: Option<String>,
+}
+
+/// The static mount map from its parsed `NANO_MOUNTS` entries.
+fn resolve_specs(specs: HashMap<String, NanoMountSpec>) -> HashMap<String, ResolvedMount> {
+    specs
+        .into_iter()
+        .map(|(id, s)| {
+            (
+                id,
+                ResolvedMount {
+                    engine: s.engine,
+                    connection_string: s.dsn,
+                    isolation: s.isolation,
+                    capability_overrides: None,
+                },
+            )
+        })
+        .collect()
 }
 
 /// A committed mutation on the realtime bus. The envelope is pre-serialized
@@ -339,23 +362,11 @@ impl NanoState {
                 NanoMountSpec {
                     engine: "sqlite".to_string(),
                     dsn: data_dir.join("main.db").to_string_lossy().into_owned(),
+                    isolation: None,
                 },
             )]),
         };
-        Ok(specs
-            .into_iter()
-            .map(|(id, s)| {
-                (
-                    id,
-                    ResolvedMount {
-                        engine: s.engine,
-                        connection_string: s.dsn,
-                        isolation: None,
-                        capability_overrides: None,
-                    },
-                )
-            })
-            .collect())
+        Ok(resolve_specs(specs))
     }
 
     /// The in-process replacement for the tenant-control verify: header →
@@ -873,6 +884,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn nano_mount_isolation_is_optional_and_carried() {
+        let specs: HashMap<String, NanoMountSpec> = serde_json::from_str(
+            r#"{"a":{"engine":"sqlite","dsn":"/a.db"},"b":{"engine":"postgresql","dsn":"postgres://h/d","isolation":"tenant_owned"}}"#,
+        )
+        .unwrap();
+        let mounts = resolve_specs(specs);
+        assert_eq!(mounts["a"].isolation, None);
+        assert_eq!(mounts["b"].isolation.as_deref(), Some("tenant_owned"));
+        assert!(
+            !data_plane_core::Isolation::from_mount(mounts["b"].isolation.as_deref())
+                .owner_scoped()
+        );
+        assert!(
+            data_plane_core::Isolation::from_mount(mounts["a"].isolation.as_deref()).owner_scoped()
+        );
+    }
 
     #[test]
     fn ct_eq_basic() {
