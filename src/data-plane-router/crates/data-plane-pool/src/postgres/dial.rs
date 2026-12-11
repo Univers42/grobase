@@ -20,6 +20,7 @@
 //! one; the others are vetted but never tried, so a dead first address fails
 //! the dial where the driver alone would fall through to the next record.
 
+#[cfg(unix)]
 use crate::dial_guard::classify::DenyClass;
 use crate::dial_guard::scope::{DialScope, Refusal};
 use crate::dial_guard::DialGuardMode;
@@ -67,6 +68,8 @@ impl PgDialGuard {
             hosts
                 .filter_map(|(i, host)| match host {
                     Host::Tcp(name) => Some((name.to_ascii_lowercase(), port_at(ports, i))),
+                    // tokio-postgres has no Unix host on Windows.
+                    #[cfg(unix)]
                     Host::Unix(_) => None,
                 })
                 .collect()
@@ -85,6 +88,7 @@ impl PgDialGuard {
         for (i, host) in cfg.get_hosts().iter().enumerate() {
             let port = port_at(ports, i);
             match host {
+                #[cfg(unix)]
                 Host::Unix(path) => refusals.push(Refusal::new(
                     DenyClass::UnixSocket,
                     None,

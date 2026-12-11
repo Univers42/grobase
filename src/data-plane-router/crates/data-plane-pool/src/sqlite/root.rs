@@ -17,6 +17,7 @@
 use data_plane_core::DataPlaneResult;
 use rusqlite::OpenFlags;
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -101,7 +102,17 @@ impl SqliteRoot {
         if !plain || file.parent() != Some(tenant_dir.as_path()) {
             return Err(path_refused("a path outside <root>/<tenant>/"));
         }
-        if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&tenant_dir) {
+        // Windows has no mode bits: the directory inherits its parent's ACL, which for the
+        // desktop edition is the owner's own profile folder.
+        #[cfg(unix)]
+        let tenant_dir_builder = {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.mode(0o700);
+            builder
+        };
+        #[cfg(not(unix))]
+        let tenant_dir_builder = std::fs::DirBuilder::new();
+        if let Err(e) = tenant_dir_builder.create(&tenant_dir) {
             if e.kind() != std::io::ErrorKind::AlreadyExists {
                 return Err(path_refused("a tenant directory that cannot be created"));
             }
@@ -139,7 +150,8 @@ fn is_safe_segment(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-#[cfg(test)]
+// The tests make symlinks and read mode bits, both Unix-only.
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::writer::open_writer_conn;
     use super::*;
