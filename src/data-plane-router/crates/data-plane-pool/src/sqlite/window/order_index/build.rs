@@ -44,6 +44,13 @@ pub(super) fn spawn(build: Arc<Build>, job: Job, permits: Permits) {
     }
 }
 
+/// Caveat: drawn from the UUIDv7 hash `window::secret` uses, so the bits are
+/// not all random; two vectors share a tag only by a 64-bit collision.
+fn build_tag() -> u64 {
+    let [a, b, c, d, e, f, g, h, ..] = super::super::secret();
+    u64::from_le_bytes([a, b, c, d, e, f, g, h])
+}
+
 fn run(build: &Arc<Build>, job: Job) -> Result<Entry, Outcome> {
     // Identity first: a file swapped after this check fails the hit's check.
     let started = Instant::now();
@@ -63,6 +70,7 @@ fn run(build: &Arc<Build>, job: Job) -> Result<Entry, Outcome> {
             identity,
             conn: Mutex::new(conn),
             lease: job.lease,
+            build: build_tag(),
         }),
         Ok(_) => Err(Outcome::Discarded),
         Err(Failure::Full) => Err(Outcome::Refused),

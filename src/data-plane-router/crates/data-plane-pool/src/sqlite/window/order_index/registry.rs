@@ -27,6 +27,9 @@ pub(super) struct Entry {
     pub(super) identity: Identity,
     pub(super) conn: Mutex<Connection>,
     pub(super) lease: Lease,
+    /// OI30: names this vector to a client; random, so it says nothing about
+    /// the file and never repeats data_version across a rebuild.
+    pub(super) build: u64,
 }
 
 pub(super) struct Build {

@@ -7,6 +7,8 @@ mod bench_probe;
 mod bench_tests;
 mod build;
 #[cfg(test)]
+mod build_tag_tests;
+#[cfg(test)]
 mod deadline_tests;
 #[cfg(test)]
 mod doomed_tests;
@@ -90,13 +92,15 @@ pub(super) fn lookup(reader: &Reader, tenant: String) -> Option<Lookup> {
 pub(super) struct Served {
     state: Option<&'static str>,
     building: Option<Arc<Build>>,
+    /// OI30: the ready vector a page came from.
+    from: Option<u64>,
 }
 
 impl Served {
     fn state(state: &'static str) -> Self {
         Self {
             state: Some(state),
-            building: None,
+            ..Self::default()
         }
     }
 
@@ -104,6 +108,7 @@ impl Served {
         Self {
             state: Some("building"),
             building: Some(build),
+            from: None,
         }
     }
 }
@@ -141,7 +146,11 @@ fn hit(entry: &Arc<registry::Entry>, plan: &mut Plan, spec: &Spec) -> (Option<Va
     match slice::serve(entry, plan, spec) {
         Ok(Hit::Page(page)) => {
             registry::note(&entry.path, "hit");
-            return (Some(page), Served::state("ready"));
+            let served = Served {
+                from: Some(entry.build),
+                ..Served::state("ready")
+            };
+            return (Some(page), served);
         }
         // The writer will let go; the vector is checked again on the next hit.
         Ok(Hit::Locked) => registry::note(&entry.path, "locked"),
@@ -154,10 +163,14 @@ fn hit(entry: &Arc<registry::Entry>, plan: &mut Plan, spec: &Spec) -> (Option<Va
     (None, Served::state("waiting"))
 }
 
-/// OI12: an additive field, absent whenever the switch is off.
+/// OI12 and OI30: additive fields, absent whenever the switch is off. The
+/// build tag is a string because a JSON number loses bits past 2^53 in JS.
 pub(super) fn tag(mut page: Value, served: &Served) -> Value {
     if let (Some(state), Some(fields)) = (served.state, page.as_object_mut()) {
         fields.insert("order_index".into(), state.into());
+        if let Some(build) = served.from {
+            fields.insert("order_index_build".into(), build.to_string().into());
+        }
     }
     page
 }
