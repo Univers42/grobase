@@ -85,8 +85,15 @@ pub(super) fn find(key: &Key) -> Found {
     let closed = take(&mut state.ready, |entry| entry.lease.is_closed());
     let found = locate(&mut state, key);
     drop(state);
-    drop(closed);
+    purged(closed);
     found
+}
+
+/// Called after the STATE guard is gone: dropping an entry closes its connection.
+fn purged(gone: Vec<Arc<Entry>>) {
+    for entry in gone {
+        note(&entry.path, "purged");
+    }
 }
 
 fn locate(state: &mut State, key: &Key) -> Found {
@@ -181,9 +188,7 @@ pub(in crate::sqlite) fn purge(path: &str) {
         &*entry.path == path && entry.lease.is_closed()
     });
     drop(state);
-    for entry in gone {
-        note(&entry.path, "purged");
-    }
+    purged(gone);
 }
 
 /// OI9: free the least recently used vector. False when none is left.
