@@ -1,15 +1,36 @@
 use super::{ApiError, DataPlaneError, IntoResponse, Json, StatusCode};
 
 pub(crate) fn map_data_plane_error(err: &DataPlaneError) -> axum::response::Response {
-    let (status, code) = error_status_code(err);
-    (
-        status,
-        Json(ApiError {
-            error: code.to_string(),
-            message: public_message(err),
-        }),
-    )
-        .into_response()
+    let (inner, order_index) = err.order_index();
+    let (status, code) = error_status_code(inner);
+    error_body(status, code, &public_message(inner), order_index)
+}
+
+/// OI12: an error from a request the order index applies to also says what the
+/// index is doing, so a client can tell "wait for the build" from "narrow it".
+#[derive(serde::Serialize)]
+struct WithOrderIndex {
+    #[serde(flatten)]
+    error: ApiError,
+    order_index: &'static str,
+}
+
+/// The `{error, message}` body, plus a top-level `order_index` only when a state
+/// is given — without one the bytes are exactly today's.
+pub(crate) fn error_body(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    order_index: Option<&'static str>,
+) -> axum::response::Response {
+    let error = ApiError {
+        error: code.to_string(),
+        message: message.to_string(),
+    };
+    match order_index {
+        None => (status, Json(error)).into_response(),
+        Some(order_index) => (status, Json(WithOrderIndex { error, order_index })).into_response(),
+    }
 }
 
 /// The message a caller may see for `err`. A `Backend` (502) failure carries
@@ -65,7 +86,35 @@ pub(super) fn error_status_code(err: &DataPlaneError) -> (StatusCode, &'static s
         }
         DataPlaneError::Backend { .. } => (StatusCode::BAD_GATEWAY, "backend_error"),
         DataPlaneError::Conflict { .. } => (StatusCode::CONFLICT, "conflict"),
+        DataPlaneError::OrderIndex { inner, .. } => error_status_code(inner),
     }
+}
+
+#[cfg(test)]
+async fn body_text(response: axum::response::Response) -> String {
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn window_busy_body_carries_order_index_only_when_tagged() {
+    let plain = map_data_plane_error(&DataPlaneError::WindowBusy);
+    assert_eq!(plain.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        body_text(plain).await,
+        r#"{"error":"window_busy","message":"SQLite window timed out waiting for heavy query capacity. Please retry later."}"#
+    );
+    let tagged = map_data_plane_error(&DataPlaneError::OrderIndex {
+        inner: Box::new(DataPlaneError::WindowBusy),
+        state: "waiting",
+    });
+    assert_eq!(tagged.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        body_text(tagged).await,
+        r#"{"error":"window_busy","message":"SQLite window timed out waiting for heavy query capacity. Please retry later.","order_index":"waiting"}"#
+    );
 }
 
 #[test]

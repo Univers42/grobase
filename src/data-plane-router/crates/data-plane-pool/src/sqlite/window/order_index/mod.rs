@@ -9,6 +9,8 @@ mod build;
 #[cfg(test)]
 mod deadline_tests;
 #[cfg(test)]
+mod error_state_tests;
+#[cfg(test)]
 mod fallback_tests;
 #[cfg(test)]
 mod harness;
@@ -28,6 +30,7 @@ mod tests;
 
 use super::super::readers::{Lease, Reader};
 use super::{limiter, Plan};
+use data_plane_core::DataPlaneError;
 pub(in crate::sqlite) use registry::purge;
 use registry::{Found, Key};
 use rusqlite::types::Value as SqlValue;
@@ -130,6 +133,24 @@ pub(super) fn tag(mut page: Value, state: State) -> Value {
         fields.insert("order_index".into(), state.into());
     }
     page
+}
+
+/// OI12 on the error side: the two errors a caller retries — a page timeout and
+/// a busy router — say what the vector is doing; every other error, and every
+/// error with the switch off, passes through unchanged.
+pub(super) fn tag_error(err: DataPlaneError, state: State) -> DataPlaneError {
+    let retried = match &err {
+        DataPlaneError::WindowBusy => true,
+        DataPlaneError::InvalidRequest { message } => message.contains("window_page_timeout"),
+        _ => false,
+    };
+    match state {
+        Some(state) if retried => DataPlaneError::OrderIndex {
+            inner: Box::new(err),
+            state,
+        },
+        _ => err,
+    }
 }
 
 /// Whether a build began for `key`.

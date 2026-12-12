@@ -236,7 +236,8 @@ pub(super) async fn execute(
             } else {
                 None
             };
-            let page = read_page(tx, plan, page_deadline(&path))?;
+            let page = read_page(tx, plan, page_deadline(&path))
+                .map_err(|err| order_index::tag_error(err, state))?;
             Ok(Ok(order_index::tag(page, state)))
         })
         .await
@@ -244,7 +245,10 @@ pub(super) async fn execute(
     let page = match attempt {
         Ok(page) => page,
         Err((op, owner, state)) => {
-            order_index::tag(queued_page(reader, op, owner, key).await?, state)
+            let page = queued_page(reader, op, owner, key)
+                .await
+                .map_err(|err| order_index::tag_error(err, state))?;
+            order_index::tag(page, state)
         }
     };
     let size = page["rows"].as_array().map_or(0, Vec::len);

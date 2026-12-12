@@ -74,6 +74,15 @@ pub enum DataPlaneError {
 
     #[error("{feature} is not implemented in the Rust shadow data plane yet")]
     NotImplemented { feature: String },
+
+    /// OI12: a window error on a request the SQLite order index applies to,
+    /// carrying the index's state so the error body can report it. Displays,
+    /// and maps to a status, exactly as `inner` does.
+    #[error("{inner}")]
+    OrderIndex {
+        inner: Box<DataPlaneError>,
+        state: &'static str,
+    },
 }
 
 impl DataPlaneError {
@@ -98,7 +107,39 @@ impl DataPlaneError {
             Self::NotImplemented { feature } => Self::NotImplemented {
                 feature: format!("{prefix}{feature}"),
             },
+            Self::OrderIndex { inner, state } => Self::OrderIndex {
+                inner: Box::new(Self::prefix_message(prefix, *inner)),
+                state,
+            },
             other => other,
         }
+    }
+
+    /// The error a caller's status and message come from, and the order-index
+    /// state to report beside it (OI12); `None` for every other error.
+    #[must_use]
+    pub fn order_index(&self) -> (&DataPlaneError, Option<&'static str>) {
+        match self {
+            Self::OrderIndex { inner, state } => (&**inner, Some(*state)),
+            other => (other, None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DataPlaneError;
+
+    #[test]
+    fn order_index_error_reads_as_its_inner_error() {
+        let tagged = DataPlaneError::OrderIndex {
+            inner: Box::new(DataPlaneError::WindowBusy),
+            state: "waiting",
+        };
+        assert_eq!(tagged.to_string(), DataPlaneError::WindowBusy.to_string());
+        let (inner, state) = tagged.order_index();
+        assert!(matches!(inner, DataPlaneError::WindowBusy));
+        assert_eq!(state, Some("waiting"));
+        assert_eq!(DataPlaneError::WindowBusy.order_index().1, None);
     }
 }

@@ -91,7 +91,7 @@ pub(super) fn require_capability(
 }
 
 mod status;
-pub(crate) use status::map_data_plane_error;
+pub(crate) use status::{error_body, map_data_plane_error};
 
 /// Shape a data-plane result into the wire response every execute-on-pool
 /// handler returns: `200 OK` + the JSON payload on success, the central
