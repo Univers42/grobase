@@ -205,7 +205,7 @@ pub(super) fn note(path: &str, what: &'static str) {
 }
 
 #[cfg(test)]
-pub(super) use test_log::{count, held, hits, on_build, outcomes, run_hook, want};
+pub(super) use test_log::{count, held, hits, on_next, outcomes, run_hook, want};
 
 #[cfg(test)]
 mod test_log {
@@ -245,9 +245,9 @@ mod test_log {
         state.ready.iter().filter(|e| &*e.path == path).count()
     }
 
-    /// Run `hook` inside the next build of `path`, after its rows are read
-    /// and before its transaction ends.
-    pub(in super::super) fn on_build(path: &str, hook: impl FnOnce() + Send + 'static) {
+    /// Run `hook` inside the next build of `path` (after its rows are read,
+    /// before its transaction ends) or the next hit (before its snapshot opens).
+    pub(in super::super) fn on_next(path: &str, hook: impl FnOnce() + Send + 'static) {
         lock(&HOOKS).insert(path.to_owned(), Box::new(hook));
     }
 

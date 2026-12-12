@@ -12,7 +12,7 @@ use super::super::cursor::Param;
 use super::super::{cells, db, Plan, Result, PAGE_DEADLINE};
 use super::registry::Entry;
 use super::Spec;
-use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
+use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, ErrorCode};
 use serde_json::{json, Value};
 use std::ops::Range;
 use std::sync::PoisonError;
@@ -21,13 +21,22 @@ use std::time::Instant;
 /// The slow seek_index stops after this many anchors (seek_index.rs).
 const ANCHORS_MAX: usize = 4096;
 
-/// `Ok(None)` means the vector no longer describes the table.
+pub(super) enum Hit {
+    Page(Value),
+    /// The vector no longer describes the table.
+    Stale,
+    /// A writer holds the file's lock (rollback journal); the vector may still be good.
+    Locked,
+}
+
 /// The hit holds the entry's mutex, so it gets the slow path's page deadline:
 /// a runaway statement must not queue every later hit on this vector.
 /// Caveat: the handler runs every 1000 VM steps, so time spent in the busy
 /// handler or in one blocking read overruns the deadline.
-pub(super) fn serve(entry: &Entry, plan: &mut Plan, spec: &Spec) -> Result<Option<Value>> {
+pub(super) fn serve(entry: &Entry, plan: &mut Plan, spec: &Spec) -> Result<Hit> {
     let mut conn = entry.conn.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(test)]
+    super::registry::run_hook(&entry.path);
     let deadline = Instant::now() + PAGE_DEADLINE;
     conn.progress_handler(1000, Some(move || Instant::now() >= deadline))
         .map_err(db)?;
@@ -36,31 +45,32 @@ pub(super) fn serve(entry: &Entry, plan: &mut Plan, spec: &Spec) -> Result<Optio
     hit
 }
 
-fn checked(
-    conn: &Connection,
-    entry: &Entry,
-    plan: &mut Plan,
-    spec: &Spec,
-) -> Result<Option<Value>> {
+fn checked(conn: &Connection, entry: &Entry, plan: &mut Plan, spec: &Spec) -> Result<Hit> {
     let tx = conn.unchecked_transaction().map_err(db)?;
-    // The first read opens the snapshot that data_version then describes.
-    tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+    // The first read opens the snapshot that data_version then describes; in
+    // rollback mode it is also where a writer's lock turns the reader away.
+    let opened = tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
         row.get::<_, i64>(0)
-    })
-    .map_err(db)?;
+    });
+    if let Err(err) = opened {
+        return match err.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Ok(Hit::Locked),
+            _ => Err(db(err)),
+        };
+    }
     let version: i64 = tx
         .query_row("PRAGMA data_version", [], |row| row.get(0))
         .map_err(db)?;
     let same_file = journal::check(&entry.path, false).ok() == Some(entry.identity);
     if version != entry.version || !same_file {
-        return Ok(None);
+        return Ok(Hit::Stale);
     }
     let page = match plan.scan.as_ref().map(|scan| scan.stride) {
         Some(stride) => anchors(&tx, entry, plan, (spec, stride)),
         None => page(&tx, entry, plan, spec),
     };
     tx.rollback().map_err(db)?;
-    page
+    Ok(page?.map_or(Hit::Stale, Hit::Page))
 }
 
 /// OI6: the offset applies to vector positions, so the SQL itself reads from 0.

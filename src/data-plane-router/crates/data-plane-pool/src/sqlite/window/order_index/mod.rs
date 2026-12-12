@@ -28,6 +28,7 @@ pub(in crate::sqlite) use registry::purge;
 use registry::{Found, Key};
 use rusqlite::types::Value as SqlValue;
 use serde_json::Value;
+use slice::Hit;
 use std::sync::Arc;
 
 /// What a heavy plan needs to be answered from a vector; `None` for tables
@@ -81,11 +82,16 @@ pub(super) fn serve(
     let key = key(lookup, &spec, caller, &plan.count_params);
     let page = match registry::find(&key) {
         Found::Ready(entry) => match slice::serve(&entry, plan, &spec) {
-            Ok(Some(page)) => {
+            Ok(Hit::Page(page)) => {
                 registry::note(&entry.path, "hit");
                 Some(page)
             }
-            Ok(None) => {
+            // The writer will let go; the vector is checked again on the next hit.
+            Ok(Hit::Locked) => {
+                registry::note(&entry.path, "locked");
+                None
+            }
+            Ok(Hit::Stale) => {
                 registry::drop_entry(&entry);
                 None
             }

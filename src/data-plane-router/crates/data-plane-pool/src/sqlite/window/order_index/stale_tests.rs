@@ -42,7 +42,7 @@ async fn order_index_mid_build_write() {
     let path = file(&format!("PRAGMA journal_mode=WAL;{MIXED}"));
     let pool = pool(&path);
     let writer = path.clone();
-    registry::on_build(&path, move || {
+    registry::on_next(&path, move || {
         let conn = Connection::open(&writer).unwrap();
         conn.execute("UPDATE t SET a=-1 WHERE id=1", []).unwrap();
     });
@@ -64,7 +64,7 @@ async fn order_index_unmount_cancels_build() {
     let path = file(MIXED);
     let pool = Arc::new(pool(&path));
     let closing = Arc::clone(&pool);
-    registry::on_build(&path, move || closing.close());
+    registry::on_next(&path, move || closing.close());
     provoke(&pool, &path, &request(json!([["a", "asc"]])), "cancelled").await;
     assert!(!registry::outcomes(&path).contains(&"ready"));
     let _both = (
