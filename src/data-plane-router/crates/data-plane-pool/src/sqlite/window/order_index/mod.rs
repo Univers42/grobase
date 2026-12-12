@@ -1,6 +1,10 @@
 //! Order index: a snapshot-checked rowid vector for windows whose order no
 //! SQLite index serves (ruling order-index.md, OI1-OI24). Default off: it
 //! runs only when `DATA_PLANE_ORDER_INDEX=1` and `DATA_PLANE_WINDOW=1`.
+#[cfg(test)]
+mod bench_probe;
+#[cfg(test)]
+mod bench_tests;
 mod build;
 #[cfg(test)]
 mod fallback_tests;

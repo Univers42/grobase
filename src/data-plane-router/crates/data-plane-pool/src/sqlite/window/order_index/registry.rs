@@ -161,7 +161,7 @@ pub(super) fn note(path: &str, what: &'static str) {
 }
 
 #[cfg(test)]
-pub(super) use test_log::{count, hits, on_build, outcomes, run_hook};
+pub(super) use test_log::{count, hits, on_build, outcomes, run_hook, want};
 
 #[cfg(test)]
 mod test_log {
@@ -194,6 +194,15 @@ mod test_log {
     /// and before its transaction ends.
     pub(in super::super) fn on_build(path: &str, hook: impl FnOnce() + Send + 'static) {
         lock(&HOOKS).insert(path.to_owned(), Box::new(hook));
+    }
+
+    /// What a scrolling client's repeated requests do, without their slow-path
+    /// reads: the OI20 bench measures the build alone.
+    pub(in super::super) fn want(path: &str) {
+        let state = lock(&STATE);
+        if let Some(build) = state.building.as_ref().filter(|b| &*b.path == path) {
+            *lock(&build.wanted) = std::time::Instant::now();
+        }
     }
 
     pub(in super::super) fn run_hook(path: &str) {
