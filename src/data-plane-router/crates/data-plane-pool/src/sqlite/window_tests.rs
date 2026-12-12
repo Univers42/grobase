@@ -231,6 +231,7 @@ fn window_sqlite_limits() {
 }
 
 mod fidelity;
+mod rowid_order;
 
 /// Each TSV record represents one tied group in SQLite storage-class
 /// order. Expand it by ascending PK to check every ID independently of SQL.

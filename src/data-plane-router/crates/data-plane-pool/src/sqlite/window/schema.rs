@@ -14,6 +14,7 @@ pub(super) struct Table {
     pub cols: Vec<Column>,
     pub identity: Vec<String>,
     pub binary_tie: bool,
+    pub has_rowid: bool,
 }
 
 pub(super) fn quote(name: &str) -> Result<String> {
@@ -40,10 +41,26 @@ impl Table {
             .map_err(db)?;
         let (wr, collated) = info
             .ok_or_else(|| invalid("window_identity: choose an existing base table, not a view"))?;
+        let cols = Self::columns(conn, name)?;
+        let has_rowid = !wr
+            && !cols
+                .iter()
+                .any(|col| col.name.eq_ignore_ascii_case("rowid"));
+        let (identity, indexed_identity) = identity(conn, name, &cols, (wr, has_rowid))?;
+        Ok(Self {
+            name: format!("main.{}", quote(name)?),
+            cols,
+            identity,
+            binary_tie: indexed_identity && collated,
+            has_rowid,
+        })
+    }
+
+    fn columns(conn: &Connection, name: &str) -> Result<Vec<Column>> {
         let sql = r#"SELECT name,type,"notnull",pk FROM pragma_table_xinfo(?,'main')
 WHERE hidden!=1 ORDER BY cid"#;
         let mut stmt = conn.prepare(sql).map_err(db)?;
-        let cols = stmt
+        let rows = stmt
             .query_map([name], |row| {
                 Ok(Column {
                     name: row.get(0)?,
@@ -52,16 +69,8 @@ WHERE hidden!=1 ORDER BY cid"#;
                     pk: row.get(3)?,
                 })
             })
-            .map_err(db)?
-            .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db)?;
-        let (identity, indexed_identity) = identity(conn, name, &cols, wr)?;
-        Ok(Self {
-            name: format!("main.{}", quote(name)?),
-            cols,
-            identity,
-            binary_tie: indexed_identity && collated,
-        })
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db)
     }
 
     pub fn non_null(&self, name: &str) -> bool {
@@ -102,12 +111,13 @@ WHERE hidden!=1 ORDER BY cid"#;
 }
 
 /// Caveat: VACUUM may renumber rowid and concurrent writes can move a row
-/// across a page boundary. This locator is for display only.
+/// across a page boundary. Both empty-order traversal and tie-breaking
+/// use rowid for display only.
 fn identity(
     conn: &Connection,
     name: &str,
     cols: &[Column],
-    wr: bool,
+    (wr, has_rowid): (bool, bool),
 ) -> Result<(Vec<String>, bool)> {
     let mut pk: Vec<_> = cols.iter().filter(|col| col.pk > 0).collect();
     pk.sort_by_key(|col| col.pk);
@@ -132,10 +142,7 @@ fn identity(
         keys.extend(unique);
         return Ok((keys, true));
     }
-    let shadowed = cols
-        .iter()
-        .any(|col| col.name.eq_ignore_ascii_case("rowid"));
-    if wr || shadowed {
+    if !has_rowid {
         return Err(invalid(
             "window_identity: no usable unshadowed locator; provide a NOT NULL unique key",
         ));
