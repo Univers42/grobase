@@ -105,6 +105,9 @@ fn read(
         return Ok(None);
     }
     // The vector holds exactly the rows the scope matches, so its length is the count.
+    // Caveat: a hit always answers an exact count, where the slow path may answer an
+    // inexact count or none once its count budget runs out; a client sees the count
+    // sharpen when the vector becomes ready.
     if plan.budget > 0 {
         page["count"] = json!({"n":total,"exact":true});
     }

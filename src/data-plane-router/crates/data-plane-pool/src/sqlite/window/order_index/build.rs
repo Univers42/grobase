@@ -5,6 +5,10 @@
 //! Caveat (F5): the ORDER BY sorts in a temp file (temp_store=FILE, under
 //! SQLITE_TMPDIR when set); a disk too small for it fails the build, which
 //! then counts as cancelled and the slow path keeps serving.
+//! Caveat (OI13): nothing here sets the temp directory, so SQLite's own choice
+//! holds: SQLITE_TMPDIR, then TMPDIR, /var/tmp, /usr/tmp, /tmp on unix (TMP/TEMP
+//! on Windows). Without SQLITE_TMPDIR the spill may land on a tmpfs /tmp and
+//! cost RAM as large as the sort; set it to a disk-backed directory.
 use super::super::super::journal;
 use super::super::limiter::Permits;
 use super::registry::{self, Build, Entry, Outcome};

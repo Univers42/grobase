@@ -104,6 +104,8 @@ fn last<T>(chunks: &mut [Vec<T>]) -> &mut Vec<T> {
 /// Evict least-recently-used vectors until `size` fits under the budget.
 /// Caveat: a refused charge is visible to other threads until it is undone;
 /// only one build grows a vector at a time (OI10), so nobody else is charging.
+/// Caveat: eviction only unlists an entry; one pinned by an in-flight hit stays
+/// charged until that hit ends, so the budget can refuse a build it would fit.
 fn reserve(size: usize) -> bool {
     loop {
         let used = USED.fetch_add(size, Ordering::Relaxed);
