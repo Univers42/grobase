@@ -231,6 +231,7 @@ fn window_sqlite_limits() {
 }
 
 mod fidelity;
+mod filters;
 mod rowid_order;
 
 /// Each TSV record represents one tied group in SQLite storage-class

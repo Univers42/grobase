@@ -32,6 +32,9 @@ use super::RESERVED_COLUMNS;
 struct SqliteSink(Vec<SqlValue>, fn(&str) -> DataPlaneResult<String>);
 
 impl crate::sql_scope::SqlParamSink for SqliteSink {
+    /// SQLite has no default escape character for client-escaped patterns.
+    const LIKE_ESCAPE: &'static str = r" ESCAPE '\'";
+
     fn bind(&mut self, value: &Value) -> String {
         self.0.push(json_to_sql(value));
         "?".to_string()
