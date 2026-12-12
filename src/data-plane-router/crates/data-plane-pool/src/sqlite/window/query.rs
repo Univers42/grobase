@@ -154,6 +154,7 @@ pub(in crate::sqlite) fn plan(
     let order = order_by(&table, opts)?;
     let (scope, count_params) = scope(&table, op, owner)?;
     let mut plan = Plan {
+        heavy: table.heavy(opts, op.filter.is_some() || owner.is_some()),
         sql: String::new(),
         params: std::iter::once(Param::Sql(i64::from(cap).into()))
             .chain(count_params.iter().cloned().map(Param::Sql))

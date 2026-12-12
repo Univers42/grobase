@@ -16,6 +16,9 @@ pub type DataPlaneResult<T> = Result<T, DataPlaneError>;
 
 #[derive(Debug, Error)]
 pub enum DataPlaneError {
+    #[error("SQLite window timed out waiting for heavy query capacity. Please retry later.")]
+    WindowBusy,
+
     #[error("engine '{engine}' does not support requested capability '{capability}'")]
     UnsupportedCapability { engine: String, capability: String },
 

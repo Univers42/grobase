@@ -1,5 +1,8 @@
+#[cfg(test)]
+mod admission_tests;
 mod cells;
 mod cursor;
+mod limiter;
 mod query;
 #[cfg(test)]
 mod review;
@@ -14,6 +17,8 @@ use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalE
 use schema::{quote, Column, Table};
 use serde_json::{json, Value};
 use std::time::Duration;
+
+const PAGE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// A pool replacement deliberately invalidates outstanding cursors.
 /// Caveat: UUIDv7 includes timestamps and counters, so hashing four UUIDs
@@ -39,6 +44,7 @@ fn db(err: rusqlite::Error) -> DataPlaneError {
 }
 
 pub(super) struct Plan {
+    heavy: bool,
     pub sql: String,
     pub params: Vec<Param>,
     fields: Vec<Column>,
@@ -57,7 +63,7 @@ pub(super) fn run(
     owner: Option<&str>,
     key: &[u8; 32],
 ) -> Result<Value> {
-    run_with_deadline(conn, op, (owner, key), Duration::from_secs(10))
+    run_with_deadline(conn, op, (owner, key), PAGE_DEADLINE)
 }
 
 fn run_with_deadline(
@@ -68,6 +74,10 @@ fn run_with_deadline(
 ) -> Result<Value> {
     let tx = conn.unchecked_transaction().map_err(db)?;
     let plan = plan(&tx, op, owner, key)?;
+    read_page(tx, plan, deadline)
+}
+
+fn read_page(tx: rusqlite::Transaction<'_>, plan: Plan, deadline: Duration) -> Result<Value> {
     let mut page = timed(&tx, deadline, || cells::read(&tx, &plan))?.ok_or_else(page_timeout)??;
     if let Some(n) = count(&tx, &plan)? {
         page["count"] = json!({"n":n,"exact":true});
@@ -197,18 +207,61 @@ pub(super) fn guard_write(conn: &Connection, guard: &WriteGuard) -> Result<()> {
     Ok(())
 }
 
+fn reader_error(err: String) -> DataPlaneError {
+    DataPlaneError::Backend {
+        message: format!("SQLite window reader failed: {err}; retry the read"),
+    }
+}
+
+/// Keep permits in the blocking job because cancellation cannot stop running SQLite.
+async fn queued_page(
+    reader: super::readers::Reader,
+    op: DataOperation,
+    owner: Option<String>,
+    key: [u8; 32],
+) -> Result<Value> {
+    let path = reader.path();
+    let checkout = reader.release();
+    let permits = limiter::ROUTER.acquire(&path).await?;
+    checkout
+        .await?
+        .interact(move |conn| {
+            let _permits = permits;
+            run(conn, &op, owner.as_deref(), &key)
+        })
+        .await
+        .map_err(reader_error)?
+}
+
+/// Only a queued request needs a fresh plan, since its snapshot was released.
 pub(super) async fn execute(
     reader: super::readers::Reader,
     op: DataOperation,
     owner: Option<String>,
     key: [u8; 32],
 ) -> Result<data_plane_core::DataResult> {
-    let page = reader
-        .interact(move |conn| run(conn, &op, owner.as_deref(), &key))
+    let path = reader.path();
+    let attempt = reader
+        .interact(move |conn| {
+            let tx = conn.unchecked_transaction().map_err(db)?;
+            let plan = plan(&tx, &op, owner.as_deref(), &key)?;
+            let _permits = if plan.heavy {
+                let Some(permits) = limiter::ROUTER.try_acquire(&path) else {
+                    tx.rollback().map_err(db)?;
+                    return Ok(Err((op, owner)));
+                };
+                Some(permits)
+            } else {
+                None
+            };
+            read_page(tx, plan, PAGE_DEADLINE).map(Ok)
+        })
         .await
-        .map_err(|err| DataPlaneError::Backend {
-            message: format!("SQLite window reader failed: {err}; retry the read"),
-        })??;
+        .map_err(reader_error)??;
+    let page = match attempt {
+        Ok(page) => page,
+        Err((op, owner)) => queued_page(reader, op, owner, key).await?,
+    };
     let size = page["rows"].as_array().map_or(0, Vec::len);
     Ok(data_plane_core::DataResult::new(vec![page], size as u64))
 }

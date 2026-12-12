@@ -79,23 +79,25 @@ impl ReaderPool {
     }
 
     pub(super) async fn get(&self) -> DataPlaneResult<Reader> {
-        if self.inner.closed.load(Ordering::Relaxed) {
+        Self::checkout(&self.inner).await
+    }
+
+    async fn checkout(inner: &Arc<Inner>) -> DataPlaneResult<Reader> {
+        if inner.closed.load(Ordering::Relaxed) {
             return Err(closed());
         }
-        let permit = self
-            .inner
+        let permit = inner
             .permits
             .clone()
             .acquire_owned()
             .await
             .map_err(|_| closed())?;
-        let identity = journal::preserved(self.inner.flags)
-            .then(|| journal::check(&self.inner.path, false))
+        let identity = journal::preserved(inner.flags)
+            .then(|| journal::check(&inner.path, false))
             .transpose()
             .map_err(|err| journal::access_error(&err))?;
         let recycled = {
-            let mut free = self
-                .inner
+            let mut free = inner
                 .free
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -106,15 +108,15 @@ impl ReaderPool {
         let fresh = recycled.is_none();
         let conn = match recycled {
             Some((_, conn)) => conn,
-            None => open_fresh(&self.inner.path, self.inner.flags).await?,
+            None => open_fresh(&inner.path, inner.flags).await?,
         };
         if fresh {
-            self.inner.created.fetch_add(1, Ordering::Relaxed);
+            inner.created.fetch_add(1, Ordering::Relaxed);
         }
         Ok(Reader {
             identity,
             slot: Arc::new(Mutex::new(Some(conn))),
-            home: Arc::clone(&self.inner),
+            home: Arc::clone(inner),
             permit: Some(permit),
         })
     }
@@ -138,6 +140,17 @@ impl ReaderPool {
 }
 
 impl Reader {
+    pub(super) fn path(&self) -> Arc<str> {
+        self.home.path.clone()
+    }
+
+    /// Release the reader before queueing so a backlog cannot exhaust all slots.
+    pub(super) fn release(self) -> impl std::future::Future<Output = DataPlaneResult<Self>> {
+        let home = self.home.clone();
+        drop(self);
+        async move { ReaderPool::checkout(&home).await }
+    }
+
     pub(super) fn preserved(&self) -> bool {
         self.identity.is_some()
     }

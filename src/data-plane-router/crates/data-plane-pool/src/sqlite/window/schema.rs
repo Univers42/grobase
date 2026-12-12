@@ -25,6 +25,27 @@ pub(super) fn quote(name: &str) -> Result<String> {
 }
 
 impl Table {
+    /// Caveat: indexed filters and secondary orders also queue because the
+    /// loaded schema cannot prove index coverage without another lookup.
+    pub fn heavy(&self, opts: &serde_json::Value, filtered: bool) -> bool {
+        if filtered || matches!(opts["count"].as_str(), Some("exact" | "estimate")) {
+            return true;
+        }
+        let Some(order) = opts["order"].as_array() else {
+            return true;
+        };
+        if order.is_empty() {
+            return false;
+        }
+        let mut primary = self.cols.iter().filter(|column| column.pk > 0);
+        primary.clone().count() != order.len()
+            || primary.any(|column| {
+                order
+                    .get(column.pk as usize - 1)
+                    .is_none_or(|term| term[0] != column.name || term[1] != order[0][1])
+            })
+    }
+
     /// Caveat: COLLATE in a DDL comment or quoted name also requests a
     /// binary tie-breaker. This may cost an extra sort but cannot skip rows.
     pub fn read(conn: &Connection, name: &str) -> Result<Self> {
