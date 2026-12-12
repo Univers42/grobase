@@ -28,6 +28,9 @@ use tokio_postgres::types::{FromSql, Kind, Type};
 
 type DecodeError = Box<dyn Error + Sync + Send>;
 
+#[cfg(test)]
+mod float_tests;
+
 /// One decoded cell. Accepts every type so the row read never fails on
 /// type-checking; unsupported types fail in `from_sql` with a clear message.
 pub(super) struct JsonCell(pub(super) Value);
@@ -57,7 +60,7 @@ fn decode(ty: &Type, raw: &[u8]) -> Result<Value, DecodeError> {
         Type::INT4 => i32::from_sql(ty, raw)?.into(),
         Type::INT8 => i64::from_sql(ty, raw)?.into(),
         Type::OID => u32::from_sql(ty, raw)?.into(),
-        Type::FLOAT4 => float(f64::from(f32::from_sql(ty, raw)?)),
+        Type::FLOAT4 => real(f32::from_sql(ty, raw)?)?,
         Type::FLOAT8 => float(f64::from_sql(ty, raw)?),
         Type::NUMERIC => {
             let digits = numeric_text(raw)?;
@@ -84,6 +87,18 @@ fn no_decoder(ty: &Type) -> DecodeError {
 
 fn text(raw: &[u8]) -> Result<Value, DecodeError> {
     Ok(Value::String(std::str::from_utf8(raw)?.to_owned()))
+}
+
+/// Binary widening would expose digits beyond real's precision.
+fn real(value: f32) -> Result<Value, DecodeError> {
+    if !value.is_finite() {
+        return Ok(float(f64::from(value)));
+    }
+    let decimal = value.to_string();
+    let number = decimal.parse::<f64>().map_err(|error| {
+        format!("cannot decode real `{decimal}` as a JSON number: {error}; cast it to text")
+    })?;
+    Ok(float(number))
 }
 
 /// `to_jsonb` renders non-finite floats as the strings `NaN`/`Infinity`.
