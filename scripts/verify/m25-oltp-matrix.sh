@@ -50,6 +50,7 @@ BAAS_DIR="."
 ROUTER_DIR="${BAAS_DIR}/src/data-plane-router"
 POOL_DIR="${ROUTER_DIR}/crates/data-plane-pool/src"
 CAP_RS="${ROUTER_DIR}/crates/data-plane-core/src/capability.rs"
+OPERATION_RS="${ROUTER_DIR}/crates/data-plane-core/src/operation.rs"
 ARTIFACT="${BAAS_DIR}/artifacts/oltp-matrix.json"
 
 cyan() { printf '\033[0;36m%s\033[0m\n' "$*"; }
@@ -57,7 +58,7 @@ red() { printf '\033[0;31m%s\033[0m\n' "$*"; }
 green() { printf '\033[0;32m%s\033[0m\n' "$*"; }
 yellow() { printf '\033[0;33m%s\033[0m\n' "$*"; }
 fail() {
-  red "[M25] FAIL: $*"
+  red "[M25] FAIL: $*" >&2
   exit 1
 }
 step() { cyan "[M25] ${*}"; }
@@ -91,18 +92,30 @@ adapter_source() { # $1 engine
 }
 
 # ── 1) static: SUPPORTED_OPS (dispatch surface) per adapter, from source ─────
+#
+# Caveat: this is a text parse, not the compiler. An adapter with no
+# SUPPORTED_OPS const that derives its list from `DataOperationKind::ALL`
+# (SQLite, whose `window` op depends on a runtime switch) is read as ALL minus
+# `window` — the descriptor's `window` flag is outside this gate's op set, and
+# the in-process honesty test covers it. An adapter that builds its list any
+# other way parses as empty and fails the gate below, loudly.
 ops_from_source() { # $1 engine
-  adapter_source "$1" |
-    sed -n '/SUPPORTED_OPS: &\[DataOperationKind\]/,/];/p' |
-    grep -o 'DataOperationKind::[A-Za-z]*' |
-    sed 's/DataOperationKind:://' | tr '[:upper:]' '[:lower:]' | sort -u
+  local source block
+  source="$(adapter_source "$1")"
+  block="$(sed -n '/SUPPORTED_OPS: &\[DataOperationKind\]/,/];/p' <<<"${source}")"
+  if [[ -z "${block}" && "${source}" == *'DataOperationKind::ALL'* ]]; then
+    block="$(sed -n '/pub const ALL: \[DataOperationKind/,/];/p' "${OPERATION_RS}" |
+      sed 's/Self::/DataOperationKind::/; /::Window/d')"
+  fi
+  sed -n 's/.*DataOperationKind::\([A-Za-z]*\).*/\1/p' <<<"${block}" |
+    sed '/^ALL$/d' | tr '[:upper:]' '[:lower:]' | sort -u
 }
 
 # ── 2) static: descriptor flags per engine, from capability.rs ───────────────
 ops_from_descriptor() { # $1 engine
   local block flag ops=""
-  block="$(sed -n "/pub fn $1() -> Self {/,/^    }$/p" "${CAP_RS}")"
-  [[ -n "${block}" ]] || fail "no EngineCapabilities::$1() constructor in capability.rs"
+  block="$(sed -n "/pub fn $1() -> Self {/,/^    }$/p" "${CAP_RS}" "${CAP_RS%.rs}/engines.rs")"
+  [[ -n "${block}" ]] || fail "no EngineCapabilities::$1() constructor in capability.rs or capability/engines.rs"
   flag() { grep -qE "^\s*$1: true," <<<"${block}"; }
   flag read && ops+="list get "
   flag write && ops+="insert update delete "
