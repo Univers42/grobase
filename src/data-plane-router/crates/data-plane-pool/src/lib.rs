@@ -143,6 +143,17 @@ pub(crate) fn pools_shared(mount: &data_plane_core::DatabaseMount) -> bool {
         )
 }
 
+// The `http` engine has no `window` or `batch` arm, so an http-only build would
+// see these as dead code.
+#[cfg(any(
+    feature = "postgres",
+    feature = "mysql",
+    feature = "mssql",
+    feature = "redis",
+    feature = "sqlite",
+    feature = "mongodb",
+    feature = "dynamodb"
+))]
 fn unsupported_window(engine: &str) -> data_plane_core::DataPlaneError {
     data_plane_core::DataPlaneError::UnsupportedCapability {
         engine: engine.into(),
@@ -150,6 +161,17 @@ fn unsupported_window(engine: &str) -> data_plane_core::DataPlaneError {
     }
 }
 
+// The `http` engine has no `window` or `batch` arm, so an http-only build would
+// see these as dead code.
+#[cfg(any(
+    feature = "postgres",
+    feature = "mysql",
+    feature = "mssql",
+    feature = "redis",
+    feature = "sqlite",
+    feature = "mongodb",
+    feature = "dynamodb"
+))]
 fn nested_batch(message: &str) -> data_plane_core::DataPlaneError {
     data_plane_core::DataPlaneError::InvalidRequest {
         message: message.into(),
