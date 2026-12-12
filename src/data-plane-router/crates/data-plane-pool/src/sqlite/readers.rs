@@ -186,6 +186,7 @@ where
 async fn open_fresh(path: &Arc<str>, mut flags: OpenFlags) -> DataPlaneResult<Connection> {
     let path = Arc::clone(path);
     let preserve = journal::preserved(flags);
+    let query_only = data_plane_core::capability::window_enabled();
     let opened = tokio::task::spawn_blocking(move || {
         let mut conn = if preserve {
             flags.remove(OpenFlags::SQLITE_OPEN_READ_WRITE);
@@ -194,6 +195,9 @@ async fn open_fresh(path: &Arc<str>, mut flags: OpenFlags) -> DataPlaneResult<Co
             Connection::open(path.as_ref())?
         };
         tune(&conn, preserve)?;
+        if query_only {
+            conn.pragma_update(None, "query_only", 1)?;
+        }
         if preserve {
             conn.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
         }

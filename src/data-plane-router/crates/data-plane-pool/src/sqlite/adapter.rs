@@ -60,7 +60,7 @@ impl EngineAdapter for SqliteEngineAdapter {
     }
 
     fn supported_ops(&self) -> &'static [DataOperationKind] {
-        super::SUPPORTED_OPS
+        super::supported_ops()
     }
 
     async fn open_pool(&self, mount: DatabaseMount) -> DataPlaneResult<Box<dyn EnginePool>> {
@@ -85,6 +85,7 @@ impl EngineAdapter for SqliteEngineAdapter {
             })?;
 
         Ok(Box::new(SqlitePool {
+            cursor_key: super::window::secret(),
             mount_id: mount.id.clone(),
             tenant_id: mount.tenant_id.clone(),
             owner_scoped: mount.isolation().owner_scoped(),

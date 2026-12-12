@@ -64,6 +64,16 @@ pub(super) async fn finalize_success(
     if let Err(resp) = apply_abac_mask(state, ctx, &mut result) {
         return resp;
     }
+    if ctx.audit_op == data_plane_core::DataOperationKind::Window {
+        return match result.rows.pop() {
+            Some(page) => Json(page).into_response(),
+            None => api_err(
+                StatusCode::BAD_GATEWAY,
+                "window_result",
+                "SQLite returned no window envelope; retry the read",
+            ),
+        };
+    }
     // `fields` projection: engine-neutral, post-mask, response-only.
     data_plane_core::DataOperation::project_rows(&ctx.projection, &mut result.rows);
     (StatusCode::OK, Json(result)).into_response()
@@ -255,6 +265,13 @@ fn apply_abac_mask(
         ));
     }
     if let Some(mask) = decision.mask {
+        if ctx.audit_op == data_plane_core::DataOperationKind::Window {
+            return Err(api_err(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "Field masks require named rows; use list",
+            ));
+        }
         crate::abac::apply_field_mask(&mut result.rows, &mask);
     }
     Ok(())

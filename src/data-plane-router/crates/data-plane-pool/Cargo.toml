@@ -80,5 +80,6 @@ base64 = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+data-plane-core = { path = "../data-plane-core", features = ["window-test"] }
 # Property-based edge-case testing for the shared SQL filter lowerer.
 proptest = { workspace = true }

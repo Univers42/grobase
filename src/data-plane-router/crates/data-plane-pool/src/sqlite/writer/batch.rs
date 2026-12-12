@@ -12,6 +12,7 @@ pub(super) fn run_batch_in_savepoint(
 ) -> DataPlaneResult<BatchSummary> {
     let mut items: Vec<BatchItemOutcome> = Vec::with_capacity(plans.len());
     for (idx, (plan, _kind)) in plans.iter().enumerate() {
+        super::super::window::guard_write(conn, &plan.guard)?;
         let res = if plan.returns_rows {
             query_rows(conn, &plan.sql, &plan.params).map(|_| 0u64)
         } else {

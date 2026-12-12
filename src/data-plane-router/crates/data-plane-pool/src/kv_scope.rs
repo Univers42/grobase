@@ -23,9 +23,10 @@ pub(crate) fn refuse_ignored_predicates(engine: &str, op: &DataOperation) -> Dat
         | DataOperationKind::Update
         | DataOperationKind::Delete
         | DataOperationKind::Upsert => refuse_non_id_filter(engine, op),
-        DataOperationKind::Insert | DataOperationKind::Batch | DataOperationKind::Aggregate => {
-            Ok(())
-        }
+        DataOperationKind::Insert
+        | DataOperationKind::Window
+        | DataOperationKind::Batch
+        | DataOperationKind::Aggregate => Ok(()),
     }
 }
 

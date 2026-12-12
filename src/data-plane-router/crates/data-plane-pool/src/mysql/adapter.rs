@@ -133,9 +133,8 @@ pub(super) async fn dispatch_single(
         DataOperationKind::Delete => run_delete(q, operation, identity, read_scoped).await,
         DataOperationKind::Upsert => run_upsert(q, operation, identity, scoped).await,
         DataOperationKind::Aggregate => run_aggregate(q, operation, identity, read_scoped).await,
-        DataOperationKind::Batch => Err(DataPlaneError::InvalidRequest {
-            message: "nested batches are not allowed".to_string(),
-        }),
+        DataOperationKind::Window => Err(crate::unsupported_window("mysql")),
+        DataOperationKind::Batch => Err(crate::nested_batch("nested batches are not allowed")),
     }
 }
 

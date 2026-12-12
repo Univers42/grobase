@@ -142,3 +142,16 @@ pub(crate) fn pools_shared(mount: &data_plane_core::DatabaseMount) -> bool {
             "1" | "true" | "on"
         )
 }
+
+fn unsupported_window(engine: &str) -> data_plane_core::DataPlaneError {
+    data_plane_core::DataPlaneError::UnsupportedCapability {
+        engine: engine.into(),
+        capability: "window (use a standalone SQLite read)".into(),
+    }
+}
+
+fn nested_batch(message: &str) -> data_plane_core::DataPlaneError {
+    data_plane_core::DataPlaneError::InvalidRequest {
+        message: message.into(),
+    }
+}

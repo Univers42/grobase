@@ -318,16 +318,7 @@ impl BackgroundOutbox {
 }
 
 fn op_str(op: DataOperationKind) -> &'static str {
-    match op {
-        DataOperationKind::Insert => "insert",
-        DataOperationKind::Update => "update",
-        DataOperationKind::Delete => "delete",
-        DataOperationKind::Upsert => "upsert",
-        DataOperationKind::Batch => "batch",
-        DataOperationKind::List => "list",
-        DataOperationKind::Get => "get",
-        DataOperationKind::Aggregate => "aggregate",
-    }
+    op.wire_name()
 }
 
 /// The aggregate id, matching the query-router's precedence: the returned row's

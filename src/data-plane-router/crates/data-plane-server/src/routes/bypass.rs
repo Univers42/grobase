@@ -19,7 +19,7 @@ use axum::Json;
 use data_plane_core::{DataOperation, SchemaDdlRequest};
 use serde::Deserialize;
 
-use super::query::{run_query, QueryRequest};
+use super::query::{run_query, window_check, QueryBody, QueryRequest};
 use super::schema::{run_apply_schema_ddl, run_describe_schema};
 use super::state::AppState;
 // Auth/scope/envelope plumbing now lives in `bypass_auth`; re-export the
@@ -53,7 +53,7 @@ fn api_key_scope_gate(
 ) -> Result<(), &'static str> {
     use data_plane_core::DataOperationKind::*;
     let needed = match op {
-        List | Get | Aggregate => "read",
+        List | Get | Aggregate | Window => "read",
         Insert | Update | Delete | Upsert | Batch => "write",
     };
     require_scope(scopes, needed)
@@ -62,8 +62,16 @@ fn api_key_scope_gate(
 pub(crate) async fn data_query(
     State(state): State<AppState>,
     headers: header::HeaderMap,
-    Json(req): Json<DataQueryRequest>,
+    QueryBody(req, size): QueryBody<DataQueryRequest>,
 ) -> axum::response::Response {
+    if let Err(resp) = window_check(
+        &req.operation.op,
+        size,
+        data_plane_core::EngineCapabilities::sqlite().window,
+        false,
+    ) {
+        return resp;
+    }
     let (id, mount_info) = match bypass_auth(&state, &headers, &req.db_id).await {
         Ok(v) => v,
         Err(resp) => return resp,

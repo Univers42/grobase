@@ -141,6 +141,9 @@ pub(super) async fn execute_in_transaction(
             "identity tenant does not match the tenant that opened this transaction".to_string(),
         );
     }
+    if let Err(resp) = super::query::window_check(&request.operation.op, 0, true, true) {
+        return resp;
+    }
     if request.operation.resource.trim().is_empty() {
         return bad_request("operation.resource is required".to_string());
     }

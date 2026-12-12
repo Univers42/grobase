@@ -32,6 +32,7 @@ pub(super) struct SqlPlan {
     pub(super) sql: String,
     pub(super) params: Vec<SqlValue>,
     pub(super) returns_rows: bool,
+    pub(super) guard: super::window::WriteGuard,
 }
 
 pub(super) fn build_plan(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlPlan> {
@@ -43,9 +44,8 @@ pub(super) fn build_plan(op: &DataOperation, owner: Option<&str>) -> DataPlaneRe
         DataOperationKind::Delete => build_delete(op, owner),
         DataOperationKind::Upsert => build_upsert(op, owner),
         DataOperationKind::Aggregate => build_aggregate(op, owner),
-        DataOperationKind::Batch => Err(DataPlaneError::InvalidRequest {
-            message: "nested batch is not allowed".into(),
-        }),
+        DataOperationKind::Window => Err(crate::unsupported_window("sqlite batch")),
+        DataOperationKind::Batch => Err(crate::nested_batch("nested batch is not allowed")),
     }
 }
 
@@ -59,6 +59,7 @@ fn build_list(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlPla
         sql: format!("SELECT * FROM {table}{where_sql}{order_sql} LIMIT {limit} OFFSET {offset}"),
         params,
         returns_rows: true,
+        guard: None,
     })
 }
 
@@ -69,6 +70,7 @@ fn build_get(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlPlan
         sql: format!("SELECT * FROM {table}{where_sql} LIMIT 1"),
         params,
         returns_rows: true,
+        guard: None,
     })
 }
 
@@ -85,6 +87,7 @@ fn build_insert(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlP
         sql: format!("INSERT INTO {table} ({col_sql}) VALUES ({ph})"),
         params,
         returns_rows: false,
+        guard: super::window::write_guard(op),
     })
 }
 
@@ -109,6 +112,7 @@ fn build_update(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlP
         sql: format!("UPDATE {table} SET {}{where_sql}", set_parts.join(", ")),
         params,
         returns_rows: false,
+        guard: super::window::write_guard(op),
     })
 }
 
@@ -120,6 +124,7 @@ fn build_delete(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlP
         sql: format!("DELETE FROM {table}{where_sql}"),
         params,
         returns_rows: false,
+        guard: super::window::write_guard(op),
     })
 }
 
@@ -185,6 +190,7 @@ fn build_upsert(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlP
         ),
         params,
         returns_rows: false,
+        guard: super::window::write_guard(op),
     })
 }
 
@@ -239,6 +245,7 @@ fn build_aggregate(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<S
         ),
         params,
         returns_rows: true,
+        guard: None,
     })
 }
 

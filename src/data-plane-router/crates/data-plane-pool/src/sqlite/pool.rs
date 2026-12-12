@@ -34,6 +34,7 @@ use super::schema::build_sqlite_ddl;
 use super::writer::WriteJob;
 
 pub struct SqlitePool {
+    pub(super) cursor_key: [u8; 32],
     pub(super) mount_id: String,
     pub(super) tenant_id: String,
     /// `true` for `shared_rls` (the default) — every read/write is scoped to the
@@ -115,7 +116,21 @@ impl EnginePool for SqlitePool {
         identity: RequestIdentity,
     ) -> DataPlaneResult<DataResult> {
         self.check_tenant(&identity)?;
-        if !super::SUPPORTED_OPS.contains(&operation.op) {
+        if operation.op == DataOperationKind::Window {
+            if !super::supported_ops().contains(&operation.op) {
+                return Err(super::window::invalid(
+                    "disabled: enable DATA_PLANE_WINDOW=1 on local SQLite",
+                ));
+            }
+            return super::window::execute(
+                self.checkout().await?,
+                operation,
+                self.owner(&identity),
+                self.cursor_key,
+            )
+            .await;
+        }
+        if !super::supported_ops().contains(&operation.op) {
             return Err(DataPlaneError::NotImplemented {
                 feature: format!("operation {:?} on sqlite", operation.op),
             });

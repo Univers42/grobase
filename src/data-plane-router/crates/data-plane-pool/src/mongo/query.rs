@@ -116,9 +116,8 @@ impl MongoPool {
             DataOperationKind::Delete => self.run_delete(&col, op, identity).await,
             DataOperationKind::Upsert => self.run_upsert(&col, op, identity).await,
             DataOperationKind::Aggregate => self.run_aggregate(&col, op, identity).await,
-            DataOperationKind::Batch => Err(DataPlaneError::InvalidRequest {
-                message: "nested batches are not allowed".to_string(),
-            }),
+            DataOperationKind::Window => Err(crate::unsupported_window("mongodb")),
+            DataOperationKind::Batch => Err(crate::nested_batch("nested batches are not allowed")),
         }
     }
 

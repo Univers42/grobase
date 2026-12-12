@@ -27,13 +27,14 @@ pub enum DataOperationKind {
     /// Grouped aggregation (count/sum/avg/min/max + `group_by`) — the carried
     /// [`AggregateSpec`] lives in [`DataOperation::aggregate`].
     Aggregate,
+    Window,
 }
 
 impl DataOperationKind {
     /// Every operation kind, for exhaustive iteration (the capability-honesty
     /// gate, the planner, tests). One canonical list so the "all ops" array
     /// isn't hand-copied across the codebase.
-    pub const ALL: [DataOperationKind; 8] = [
+    pub const ALL: [DataOperationKind; 9] = [
         Self::List,
         Self::Get,
         Self::Insert,
@@ -42,6 +43,7 @@ impl DataOperationKind {
         Self::Upsert,
         Self::Batch,
         Self::Aggregate,
+        Self::Window,
     ];
 
     /// The wire name (`insert`/`update`/…) — the snake_case serde tag as a
@@ -58,6 +60,7 @@ impl DataOperationKind {
             Self::Upsert => "upsert",
             Self::Batch => "batch",
             Self::Aggregate => "aggregate",
+            Self::Window => "window",
         }
     }
 }
@@ -107,7 +110,9 @@ pub enum ReturningMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(remote = "Self")]
 pub struct DataOperation {
+    #[serde(deserialize_with = "wire::kind")]
     pub op: DataOperationKind,
     pub resource: String,
     pub data: Option<Value>,
@@ -184,45 +189,8 @@ impl DataOperation {
 }
 
 #[cfg(test)]
-mod projection_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn project_rows_keeps_only_requested_columns() {
-        let mut rows = vec![
-            json!({"id": 1, "title": "a", "secret": "x"}),
-            json!({"id": 2, "title": "b", "secret": "y"}),
-        ];
-        DataOperation::project_rows(&Some(vec!["id".into(), "title".into()]), &mut rows);
-        assert_eq!(rows[0], json!({"id": 1, "title": "a"}));
-        assert_eq!(rows[1], json!({"id": 2, "title": "b"}));
-    }
-
-    #[test]
-    fn project_rows_noop_when_absent_or_empty() {
-        let original = vec![json!({"id": 1, "x": 2})];
-        let mut rows = original.clone();
-        DataOperation::project_rows(&None, &mut rows);
-        assert_eq!(rows, original);
-        DataOperation::project_rows(&Some(vec![]), &mut rows);
-        assert_eq!(rows, original, "empty projection means full rows, not none");
-        // Unknown columns simply project to empty objects (no error).
-        DataOperation::project_rows(&Some(vec!["nope".into()]), &mut rows);
-        assert_eq!(rows, vec![json!({})]);
-    }
-
-    #[test]
-    fn fields_is_wire_optional() {
-        let op: DataOperation =
-            serde_json::from_value(json!({"op": "list", "resource": "t"})).unwrap();
-        assert!(op.fields.is_none(), "absent fields deserializes to None");
-        let op: DataOperation =
-            serde_json::from_value(json!({"op": "list", "resource": "t", "fields": ["id"]}))
-                .unwrap();
-        assert_eq!(op.fields.as_deref(), Some(["id".to_string()].as_slice()));
-    }
-}
+mod projection_tests;
+mod wire;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DataResult {
@@ -295,6 +263,11 @@ impl DataOperation {
         for (idx, item) in raw.iter().enumerate() {
             let sub: DataOperation = serde_json::from_value(item.clone())
                 .map_err(|e| format!("batch item {idx} is not a valid operation: {e}"))?;
+            if sub.op == DataOperationKind::Window {
+                return Err(format!(
+                    "batch item {idx}: send window as a standalone read"
+                ));
+            }
             if sub.op == DataOperationKind::Batch {
                 return Err(format!("batch item {idx}: nested batches are not allowed"));
             }

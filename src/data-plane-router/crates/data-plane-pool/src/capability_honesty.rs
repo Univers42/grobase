@@ -50,7 +50,7 @@ fn dispatch_reality(engine: &str) -> &'static [DataOperationKind] {
         "mysql" | "mariadb" => crate::mysql::SUPPORTED_OPS,
         "mongodb" => crate::mongo::SUPPORTED_OPS,
         "redis" => crate::redis::SUPPORTED_OPS,
-        "sqlite" => crate::sqlite::SUPPORTED_OPS,
+        "sqlite" => crate::sqlite::supported_ops(),
         "mssql" => crate::mssql::SUPPORTED_OPS,
         "http" => crate::http::SUPPORTED_OPS,
         _ => &[],

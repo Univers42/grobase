@@ -51,11 +51,14 @@ mod query;
 mod readers;
 mod root;
 mod schema;
+mod window;
+#[cfg(test)]
+mod window_tests;
 mod writer;
 
 // ── crate-facing facade ──────────────────────────────────────────────────────
 // `lib.rs` re-exports `SqliteEngineAdapter`; `capability_honesty.rs` reads
-// `crate::sqlite::SUPPORTED_OPS`. `sqlite_sql_type`/`build_sqlite_ddl` keep their
+// `crate::sqlite::supported_ops()`. `sqlite_sql_type`/`build_sqlite_ddl` keep their
 // pre-split `pub(crate)` visibility on the fns themselves (in `schema`); they are
 // reached inside the module via `super::schema::…`, so no crate-level re-export
 // is needed. Nothing wider than before is exposed.
@@ -69,13 +72,10 @@ pub(super) const RESERVED_COLUMNS: &[&str] = &["owner_id", "tenant_id"];
 
 /// The op kinds this adapter dispatches — single source of truth for the
 /// descriptor (via `capability_honesty`) and the per-request gate.
-pub(crate) const SUPPORTED_OPS: &[DataOperationKind] = &[
-    DataOperationKind::List,
-    DataOperationKind::Get,
-    DataOperationKind::Insert,
-    DataOperationKind::Update,
-    DataOperationKind::Delete,
-    DataOperationKind::Upsert,
-    DataOperationKind::Aggregate,
-    DataOperationKind::Batch,
-];
+pub(crate) fn supported_ops() -> &'static [DataOperationKind] {
+    if data_plane_core::EngineCapabilities::sqlite().window {
+        &DataOperationKind::ALL
+    } else {
+        &DataOperationKind::ALL[..DataOperationKind::ALL.len() - 1]
+    }
+}

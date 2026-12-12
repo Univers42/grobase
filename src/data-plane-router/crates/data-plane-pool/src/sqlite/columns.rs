@@ -29,7 +29,7 @@ use super::RESERVED_COLUMNS;
 /// guards mass mutations separately).
 /// SQLite binds every value as a positional `?` (param order IS binding order),
 /// so the shared filter lowerer pushes through this sink.
-struct SqliteSink(Vec<SqlValue>);
+struct SqliteSink(Vec<SqlValue>, fn(&str) -> DataPlaneResult<String>);
 
 impl crate::sql_scope::SqlParamSink for SqliteSink {
     fn bind(&mut self, value: &Value) -> String {
@@ -37,7 +37,7 @@ impl crate::sql_scope::SqlParamSink for SqliteSink {
         "?".to_string()
     }
     fn quote_ident(&self, name: &str) -> DataPlaneResult<String> {
-        quote_ident(name)
+        (self.1)(name)
     }
 }
 
@@ -45,7 +45,14 @@ pub(super) fn build_owner_filter(
     filter: Option<&Value>,
     owner: Option<&str>,
 ) -> DataPlaneResult<(String, Vec<SqlValue>)> {
-    let mut sink = SqliteSink(Vec::new());
+    scoped_filter(filter, owner, quote_ident)
+}
+pub(super) fn scoped_filter(
+    filter: Option<&Value>,
+    owner: Option<&str>,
+    quote: fn(&str) -> DataPlaneResult<String>,
+) -> DataPlaneResult<(String, Vec<SqlValue>)> {
+    let mut sink = SqliteSink(Vec::new(), quote);
     let mut clauses: Vec<String> = Vec::new();
     if let Some(filter_value) = filter {
         let cleaned = crate::sql_scope::strip_reserved_top_level(filter_value, RESERVED_COLUMNS);

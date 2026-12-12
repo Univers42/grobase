@@ -230,9 +230,8 @@ async fn dispatch_single<C: GenericClient + Sync>(
         DataOperationKind::Aggregate => {
             query::run_aggregate(client, operation, identity, read_owner_scoped).await
         }
-        DataOperationKind::Batch => Err(DataPlaneError::InvalidRequest {
-            message: "nested batches are not allowed".to_string(),
-        }),
+        DataOperationKind::Window => Err(crate::unsupported_window("postgresql")),
+        DataOperationKind::Batch => Err(crate::nested_batch("nested batches are not allowed")),
     }
 }
 

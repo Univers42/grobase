@@ -15,7 +15,8 @@
 //! funnel through — owner-scoping, tier rate-limit, metering, planner, dispatch.
 use axum::extract::State;
 use axum::response::IntoResponse;
-use axum::Json;
+mod body;
+pub(crate) use body::{window_check, QueryBody};
 use data_plane_core::{
     DataOperation, DataOperationKind, DatabaseMount, PoolRegistry, RequestIdentity,
 };
@@ -34,8 +35,16 @@ pub(super) struct QueryRequest {
 
 pub(super) async fn execute_query(
     State(state): State<AppState>,
-    Json(request): Json<QueryRequest>,
+    QueryBody(request, size): QueryBody<QueryRequest>,
 ) -> impl IntoResponse {
+    if let Err(resp) = window_check(
+        &request.operation.op,
+        size,
+        data_plane_core::EngineCapabilities::sqlite().window,
+        false,
+    ) {
+        return resp;
+    }
     // The internal `/v1/query` is called by the query-router, which emits the
     // outbox event itself — so the data plane must NOT (would double-emit).
     run_query(state, request, false).await
@@ -54,7 +63,7 @@ pub(super) async fn execute_query(
 fn mask_action_for(op: &DataOperationKind) -> &'static str {
     use DataOperationKind::*;
     match op {
-        List | Get => "select",
+        List | Get | Window => "select",
         Upsert | Update => "update",
         Insert => "insert",
         Delete => "delete",
@@ -152,6 +161,15 @@ async fn run_query_inner(
     // `operation.limit` — so a present cap bounds a missing/larger client limit
     // without touching any adapter. A client limit already at/under the cap is
     // left as-is. Applied just before execution so it covers the bypass path too.
+    if request.operation.op == DataOperationKind::Window
+        && !matches!(request.operation.limit, Some(1..=512))
+    {
+        return super::helpers::api_err(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "window_limit",
+            "Supply a window limit of 1 to 512 rows",
+        );
+    }
     if let Some(cap) = tier_max_rows(request.mount.capability_overrides.as_ref()) {
         request.operation.limit = Some(request.operation.limit.map_or(cap, |l| l.min(cap)));
     }
@@ -202,11 +220,68 @@ async fn run_query_inner(
             query_emit::finalize_success(&state, &emit_ctx, &*pool, result).await
         }
         Err(err) => {
+            if let Some(response) = window_error(&emit_ctx.audit_op, &err) {
+                return response;
+            }
             state.circuit_breaker.record_failure(
                 &mount_id,
                 crate::circuit_breaker::CircuitBreaker::is_connect_error(&err),
             );
             query_emit::finalize_error(&err)
         }
+    }
+}
+
+fn window_error(
+    op: &DataOperationKind,
+    err: &data_plane_core::DataPlaneError,
+) -> Option<axum::response::Response> {
+    let data_plane_core::DataPlaneError::InvalidRequest { message } = err else {
+        return None;
+    };
+    (*op == DataOperationKind::Window).then(|| {
+        super::helpers::api_err(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_window",
+            message,
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sqlite_window_error_by_operation() {
+        let err = data_plane_core::DataPlaneError::InvalidRequest {
+            message: "window: write".into(),
+        };
+        assert!(window_error(&DataOperationKind::Update, &err).is_none());
+        assert_eq!(query_emit::finalize_error(&err).status(), 400);
+        let timeout = data_plane_core::DataPlaneError::InvalidRequest {
+            message: "window_page_timeout".into(),
+        };
+        assert_eq!(
+            window_error(&DataOperationKind::Window, &timeout)
+                .unwrap()
+                .status(),
+            422
+        );
+    }
+    #[test]
+    fn window_sqlite_body_boundary_and_transaction() {
+        let op = DataOperationKind::Window;
+        assert!(window_check(&op, 262144, true, false).is_ok());
+        for (bytes, enabled, tx) in [
+            (262145, true, false),
+            (100, false, false),
+            (100, true, true),
+        ] {
+            assert_eq!(
+                window_check(&op, bytes, enabled, tx).unwrap_err().status(),
+                422
+            );
+        }
+        assert!(window_check(&DataOperationKind::List, 262145, false, true).is_ok());
     }
 }

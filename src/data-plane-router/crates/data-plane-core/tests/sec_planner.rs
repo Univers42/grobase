@@ -71,6 +71,7 @@ fn required_capability_covers_every_op_kind() {
         (Upsert, "upsert"),
         (Batch, "batch"),
         (Aggregate, "aggregate"),
+        (Window, "window"),
     ];
     // Hit every variant of DataOperationKind::ALL exactly once.
     assert_eq!(expected.len(), DataOperationKind::ALL.len());

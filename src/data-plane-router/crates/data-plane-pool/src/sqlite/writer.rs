@@ -241,7 +241,8 @@ fn execute_job(
 ) -> (Deferred, bool) {
     match job {
         WriteJob::Plan(plan, tx) => {
-            let r = run_plan(conn, &plan).map_err(|err| errors.statement(err));
+            let r = super::window::guard_write(conn, &plan.guard)
+                .and_then(|()| run_plan(conn, &plan).map_err(|err| errors.statement(err)));
             let failed = r.is_err();
             (Deferred::Data(tx, r), failed)
         }
