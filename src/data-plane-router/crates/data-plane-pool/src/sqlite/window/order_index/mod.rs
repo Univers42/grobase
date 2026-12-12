@@ -13,6 +13,8 @@ mod deadline_tests;
 #[cfg(test)]
 mod deep_arms_tests;
 #[cfg(test)]
+mod deep_bench_tests;
+#[cfg(test)]
 mod deep_edge_tests;
 #[cfg(test)]
 mod deep_tests;

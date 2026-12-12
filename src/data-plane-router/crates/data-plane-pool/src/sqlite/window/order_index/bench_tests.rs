@@ -92,7 +92,7 @@ async fn build(path: &str, flags: OpenFlags, direction: &str, writer: bool) -> R
     }
 }
 
-fn host() -> String {
+pub(super) fn host() -> String {
     let cpu = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let model = cpu
         .lines()

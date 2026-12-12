@@ -1,5 +1,7 @@
 use super::{DataPlaneError, Result, PAGE_DEADLINE};
 use std::collections::BTreeMap;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -9,6 +11,11 @@ const ROUTER_LIMIT: usize = 4;
 
 pub(super) static ROUTER: LazyLock<Limiter> = LazyLock::new(Limiter::new);
 pub(super) type Permits = (OwnedSemaphorePermit, OwnedSemaphorePermit);
+
+/// Heavy permit pairs handed out, by every limiter in the process.
+/// Caveat: global, so parallel tests add to it; read it only in a test run alone.
+#[cfg(test)]
+pub(super) static TAKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub(super) struct Limiter {
     databases: Mutex<BTreeMap<String, Weak<Semaphore>>>,
@@ -40,7 +47,10 @@ impl Limiter {
 
     pub(super) fn try_acquire(&self, path: &str) -> Option<Permits> {
         let local = self.database(path).try_acquire_owned().ok()?;
-        Some((local, self.router.clone().try_acquire_owned().ok()?))
+        let permits = (local, self.router.clone().try_acquire_owned().ok()?);
+        #[cfg(test)]
+        TAKEN.fetch_add(1, Ordering::SeqCst);
+        Some(permits)
     }
 
     /// OI10: an order-index build may not take the last heavy slot, so
@@ -67,6 +77,8 @@ impl Limiter {
                 .acquire_owned()
                 .await
                 .map_err(|_| DataPlaneError::WindowBusy)?;
+            #[cfg(test)]
+            TAKEN.fetch_add(1, Ordering::SeqCst);
             Ok((local, global))
         })
         .await
