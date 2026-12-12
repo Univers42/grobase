@@ -2,12 +2,14 @@
 mod admission_tests;
 mod cells;
 mod cursor;
+mod guard;
 mod limiter;
 mod order_index;
 mod query;
 #[cfg(test)]
 mod review;
 mod schema;
+mod seek;
 mod seek_index;
 #[cfg(test)]
 mod seek_index_tests;
@@ -16,6 +18,7 @@ mod seek_index_tests;
 pub(super) use cells::nonfinite;
 use cursor::{Param, Signer};
 use data_plane_core::{DataOperation, DataPlaneError, DataPlaneResult as Result};
+pub(super) use guard::{guard_write, write_guard, WriteGuard};
 pub(super) use query::plan;
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use schema::{quote, Column, Table};
@@ -167,63 +170,6 @@ fn interrupt_after<T>(
         message: "SQLite window timer stopped unexpectedly; retry the read".into(),
     })?;
     Ok((result, elapsed))
-}
-
-pub(super) type WriteGuard = Option<(String, Vec<&'static str>)>;
-
-fn references(value: &Value, alias: &str) -> bool {
-    match value {
-        Value::Object(map) => map.iter().any(|(name, item)| {
-            name.eq_ignore_ascii_case(alias) || (name.starts_with('$') && references(item, alias))
-        }),
-        Value::Array(items) => items.iter().any(|item| references(item, alias)),
-        _ => false,
-    }
-}
-
-pub(super) fn write_guard(op: &DataOperation) -> WriteGuard {
-    if !data_plane_core::capability::window_enabled() {
-        return None;
-    }
-    let names: Vec<_> = ["rowid", "_rowid_", "oid"]
-        .into_iter()
-        .filter(|alias| {
-            op.filter
-                .iter()
-                .chain(&op.data)
-                .any(|value| references(value, alias))
-        })
-        .collect();
-    (!names.is_empty()).then(|| (op.resource.clone(), names))
-}
-
-/// Caveat: VACUUM may renumber implicit rowids. Check shadowing in the
-/// writer transaction so a queued schema change cannot invalidate the check.
-pub(super) fn guard_write(conn: &Connection, guard: &WriteGuard) -> Result<()> {
-    let Some((table, names)) = guard else {
-        return Ok(());
-    };
-    for name in names {
-        let declared: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo(?) WHERE name=? COLLATE NOCASE)",
-                [table.as_str(), *name],
-                |row| row.get(0),
-            )
-            .map_err(|err| DataPlaneError::Backend {
-                message: format!(
-                    "SQLite write column lookup failed: {err}; check the table schema and retry"
-                ),
-            })?;
-        if !declared {
-            return Err(DataPlaneError::InvalidRequest {
-                message: format!(
-                    "SQLite write refused: {name} is a display-only locator; use a declared key for writes"
-                ),
-            });
-        }
-    }
-    Ok(())
 }
 
 fn reader_error(err: String) -> DataPlaneError {

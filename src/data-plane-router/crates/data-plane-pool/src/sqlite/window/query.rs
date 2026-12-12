@@ -4,11 +4,11 @@ use data_plane_core::Filter;
 
 #[derive(serde::Serialize)]
 pub(super) struct Term {
-    sql: String,
-    desc: bool,
-    nullable: bool,
+    pub(super) sql: String,
+    pub(super) desc: bool,
+    pub(super) nullable: bool,
 }
-type Order = Vec<Term>;
+pub(super) type Order = Vec<Term>;
 
 /// Caveat: the default byte cap can cut a UTF-8 sequence. The output
 /// carries the original length so the client can request the complete cell.
@@ -196,66 +196,10 @@ fn finish(
     let mut from = format!("FROM {}{scope}", table.name);
     if !edge.is_null() {
         from.push_str(if scope.is_empty() { " WHERE " } else { " AND " });
-        from.push_str(&seek(plan, order, edge)?);
+        from.push_str(&seek::seek(plan, order, edge)?);
     }
     plan.sql = select(plan, order, from)?;
     Ok(())
-}
-
-/// SQLite can start directly at a composite index edge when all
-/// directions agree and SQL three-valued comparisons cannot yield NULL.
-fn tuple_seek(order: &Order, start: usize, back: bool) -> Option<String> {
-    let first = order.first()?;
-    if order
-        .iter()
-        .any(|term| term.nullable || term.desc != first.desc)
-    {
-        return None;
-    }
-    let columns = order
-        .iter()
-        .map(|term| term.sql.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
-    let binds = (start..start + order.len())
-        .map(|slot| format!("?{slot}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let cmp = if first.desc ^ back { "<" } else { ">" };
-    Some(format!("({columns}) {cmp} ({binds})"))
-}
-
-/// IS compares NULL prefixes as equal. Each branch advances only the
-/// first differing component, reversing both direction and NULL placement.
-fn seek(plan: &mut Plan, order: &Order, edge: &Value) -> Result<String> {
-    let start = plan.params.len() + 1;
-    plan.params
-        .extend(cursor::verify(&plan.signer, edge, order.len())?);
-    if let Some(predicate) = tuple_seek(order, start, plan.back) {
-        return Ok(predicate);
-    }
-    let mut suffix = String::new();
-    for (i, term) in order.iter().enumerate().rev() {
-        let col = &term.sql;
-        let bind = format!("?{}", start + i);
-        let reverse = term.desc ^ plan.back;
-        let cmp = if reverse { "<" } else { ">" };
-        let mut step = format!("{col} {cmp} {bind}");
-        if term.nullable {
-            let null = if reverse {
-                format!("{col} IS NULL AND {bind} IS NOT NULL")
-            } else {
-                format!("{bind} IS NULL AND {col} IS NOT NULL")
-            };
-            step = format!("({step} OR ({null}))");
-        }
-        suffix = if suffix.is_empty() {
-            step
-        } else {
-            format!("({step} OR ({col} IS {bind} AND {suffix}))")
-        };
-    }
-    Ok(suffix)
 }
 
 /// Caveat: a text/blob key becomes four times as large after the two
@@ -267,14 +211,7 @@ fn select(plan: &Plan, order: &Order, from: String) -> Result<String> {
         .iter()
         .map(cells::projection)
         .collect::<Result<Vec<_>>>()?;
-    let mut sort = Vec::new();
-    for Term { sql: col, desc, .. } in order {
-        let direction = if desc ^ plan.back {
-            "DESC NULLS LAST"
-        } else {
-            "ASC NULLS FIRST"
-        };
-        sort.push(format!("{col} {direction}"));
+    for Term { sql: col, .. } in order {
         projection.push(format!("CASE WHEN octet_length({col})>65536 THEN NULL ELSE {col} END,coalesce(octet_length({col})>65536,0)"));
     }
     let paging = if plan.scan.is_some() {
@@ -285,6 +222,21 @@ fn select(plan: &Plan, order: &Order, from: String) -> Result<String> {
     Ok(format!(
         "SELECT {} {from} ORDER BY {}{paging}",
         projection.join(","),
-        sort.join(",")
+        sort_clause(order, plan.back)
     ))
+}
+
+fn sort_clause(order: &Order, back: bool) -> String {
+    order
+        .iter()
+        .map(|Term { sql: col, desc, .. }| {
+            let direction = if desc ^ back {
+                "DESC NULLS LAST"
+            } else {
+                "ASC NULLS FIRST"
+            };
+            format!("{col} {direction}")
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
