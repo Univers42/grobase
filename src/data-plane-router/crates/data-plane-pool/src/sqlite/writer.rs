@@ -230,7 +230,7 @@ fn process_in_savepoint(
 fn finish_savepoint(conn: &Connection, sql: &str, errors: &mut journal::GroupErrors) {
     if let Err(err) = conn.execute_batch(sql) {
         errors.record(&err);
-        tracing::error!("sqlite {sql} failed: {err}; check permissions and reopen the writer");
+        tracing::error!("sqlite {sql} failed: {err}");
     }
 }
 

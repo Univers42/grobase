@@ -17,8 +17,19 @@ impl Drop for Restore {
     }
 }
 
+// Root ignores mode bits (grobase CI runs the tests as root), so no refusal can be seen there.
+fn mode_bits_are_ignored() -> bool {
+    let guard = Restore(fixture("mode-probe", false));
+    chmod(&guard.0, 0o444);
+    fs::OpenOptions::new().write(true).open(&guard.0).is_ok()
+}
+
 #[tokio::test]
 async fn permissions() {
+    if mode_bits_are_ignored() {
+        eprintln!("SKIP permissions: this user ignores file mode bits");
+        return;
+    }
     for (name, wal, dir) in [
         ("readonly", false, false),
         ("directory", false, true),

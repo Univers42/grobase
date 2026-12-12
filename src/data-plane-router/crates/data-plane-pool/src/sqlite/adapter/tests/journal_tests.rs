@@ -164,7 +164,9 @@ fn external(path: &Path, action: &str) -> std::process::Child {
 #[test]
 #[ignore = "subprocess fixture for external_lock and hot_journal"]
 fn external_writer() {
-    let path = std::env::var_os("SQLITE_FIXTURE").unwrap();
+    let Some(path) = std::env::var_os("SQLITE_FIXTURE") else {
+        return;
+    };
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch("PRAGMA cache_size = 3; BEGIN EXCLUSIVE")
         .unwrap();

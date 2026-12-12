@@ -88,13 +88,16 @@ impl ReaderPool {
             .then(|| journal::check(&self.inner.path, false))
             .transpose()
             .map_err(|err| journal::access_error(&err))?;
-        let recycled = self
-            .inner
-            .free
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop()
-            .filter(|(cached, _)| *cached == identity);
+        let recycled = {
+            let mut free = self
+                .inner
+                .free
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A replaced file leaves every idle connection on the old inode, not only the top one.
+            free.retain(|(cached, _)| *cached == identity);
+            free.pop()
+        };
         let fresh = recycled.is_none();
         let conn = match recycled {
             Some((_, conn)) => conn,
