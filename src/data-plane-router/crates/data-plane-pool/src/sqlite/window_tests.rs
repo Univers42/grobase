@@ -213,6 +213,11 @@ fn window_sqlite_limits() {
         req["order"] = json!(vec![json!(["id", "asc"]); n]);
         assert_eq!(page(&conn, &req, None).is_ok(), n == 8);
     }
+    req["order"] = json!([]);
+    for conn in [&conn, &fixture("")] {
+        let rows = page(conn, &req, None).unwrap();
+        assert_eq!(rows["rows"].as_array().unwrap().len(), 2);
+    }
     req = request();
     for n in [64, 65] {
         req["filter"] = json!({"$or":vec![json!({"id":1});n-1]});

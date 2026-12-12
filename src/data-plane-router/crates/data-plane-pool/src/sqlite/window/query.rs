@@ -27,8 +27,10 @@ fn number(options: &Value, name: &str, default: u32) -> Result<u32> {
 fn order_by(table: &Table, options: &Value) -> Result<Order> {
     let pairs: Vec<(String, String)> = serde_json::from_value(options["order"].clone())
         .map_err(|_| invalid("order: supply [column,direction] pairs"))?;
-    if !(1..=8).contains(&pairs.len()) {
-        return Err(invalid("order: supply 1 to 8 keys"));
+    // No key asks for the table's own order: its identity, which is the one
+    // order every table can seek without an index of its choosing.
+    if pairs.len() > 8 {
+        return Err(invalid("order: supply at most 8 keys"));
     }
     let mut order = Vec::new();
     for (name, direction) in &pairs {
