@@ -23,7 +23,7 @@
 //! `SQLITE_OPEN_NOFOLLOW`.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use data_plane_core::{DataPlaneError, DataPlaneResult};
 use rusqlite::{Connection, OpenFlags};
@@ -151,6 +151,14 @@ impl Reader {
         async move { ReaderPool::checkout(&home).await }
     }
 
+    /// Read the window switch here, on the async side, like `open_fresh` does.
+    pub(super) fn lease(&self) -> Lease {
+        Lease {
+            home: Arc::downgrade(&self.home),
+            query_only: data_plane_core::capability::window_enabled(),
+        }
+    }
+
     pub(super) fn preserved(&self) -> bool {
         self.identity.is_some()
     }
@@ -201,29 +209,53 @@ where
     Ok(f(conn))
 }
 
-async fn open_fresh(path: &Arc<str>, mut flags: OpenFlags) -> DataPlaneResult<Connection> {
+/// A pool's way to open one more reader later, without keeping the pool alive.
+/// The order index builds on it and drops its vector once the pool closes.
+#[derive(Clone)]
+pub(super) struct Lease {
+    home: Weak<Inner>,
+    query_only: bool,
+}
+
+impl Lease {
+    pub(super) fn is_closed(&self) -> bool {
+        self.home
+            .upgrade()
+            .is_none_or(|home| home.closed.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn open(&self) -> rusqlite::Result<Connection> {
+        let home = self.home.upgrade().ok_or(rusqlite::Error::InvalidQuery)?;
+        open_sync(&home.path, home.flags, self.query_only)
+    }
+}
+
+fn open_sync(path: &str, mut flags: OpenFlags, query_only: bool) -> rusqlite::Result<Connection> {
+    let preserve = journal::preserved(flags);
+    let mut conn = if preserve {
+        flags.remove(OpenFlags::SQLITE_OPEN_READ_WRITE);
+        Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_READ_ONLY)?
+    } else {
+        Connection::open(path)?
+    };
+    tune(&conn, preserve)?;
+    if query_only {
+        conn.pragma_update(None, "query_only", 1)?;
+    }
+    if preserve {
+        conn.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
+    }
+    harden(&mut conn)?;
+    Ok(conn)
+}
+
+async fn open_fresh(path: &Arc<str>, flags: OpenFlags) -> DataPlaneResult<Connection> {
     let path = Arc::clone(path);
     let preserve = journal::preserved(flags);
     let query_only = data_plane_core::capability::window_enabled();
-    let opened = tokio::task::spawn_blocking(move || {
-        let mut conn = if preserve {
-            flags.remove(OpenFlags::SQLITE_OPEN_READ_WRITE);
-            Connection::open_with_flags(path.as_ref(), flags | OpenFlags::SQLITE_OPEN_READ_ONLY)?
-        } else {
-            Connection::open(path.as_ref())?
-        };
-        tune(&conn, preserve)?;
-        if query_only {
-            conn.pragma_update(None, "query_only", 1)?;
-        }
-        if preserve {
-            conn.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
-        }
-        harden(&mut conn)?;
-        Ok(conn)
-    })
-    .await
-    .map_err(|e| backend(e.to_string()))?;
+    let opened = tokio::task::spawn_blocking(move || open_sync(&path, flags, query_only))
+        .await
+        .map_err(|e| backend(e.to_string()))?;
     opened.map_err(|e: rusqlite::Error| {
         if preserve {
             journal::failure("read", &e)

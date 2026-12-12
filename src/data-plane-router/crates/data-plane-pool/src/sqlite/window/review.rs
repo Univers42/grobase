@@ -146,7 +146,7 @@ async fn sqlite_page_deadline() {
     );
     drop(reader);
     let op = serde_json::from_value(request()).unwrap();
-    let page = execute(pool.get().await.unwrap(), op, None, [7; 32])
+    let page = execute(pool.get().await.unwrap(), op, (None, "t".into()), [7; 32])
         .await
         .unwrap();
     assert_eq!(page.rows[0]["rows"][0], json!([1, -1]));

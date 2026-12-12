@@ -63,6 +63,7 @@ pub(super) struct Plan {
     count_sql: String,
     count_params: Vec<SqlValue>,
     budget: u32,
+    index: Option<order_index::Spec>,
 }
 
 pub(super) fn run(
@@ -199,17 +200,26 @@ async fn queued_page(
 }
 
 /// Only a queued request needs a fresh plan, since its snapshot was released.
+/// OI14: a vector hit answers before the heavy permit is even asked for.
 pub(super) async fn execute(
     reader: super::readers::Reader,
     op: DataOperation,
-    owner: Option<String>,
+    (owner, tenant): (Option<String>, String),
     key: [u8; 32],
 ) -> Result<data_plane_core::DataResult> {
     let path = reader.path();
+    let lookup = order_index::lookup(&reader, tenant);
     let attempt = reader
         .interact(move |conn| {
             let tx = conn.unchecked_transaction().map_err(db)?;
-            let plan = plan(&tx, &op, owner.as_deref(), &key)?;
+            let mut plan = plan(&tx, &op, owner.as_deref(), &key)?;
+            if plan.heavy {
+                let caller = (owner.as_deref(), &key);
+                if let Some(page) = order_index::serve(&mut plan, lookup.as_ref(), caller) {
+                    tx.rollback().map_err(db)?;
+                    return Ok(Ok(page));
+                }
+            }
             let _permits = if plan.heavy {
                 let Some(permits) = limiter::ROUTER.try_acquire(&path) else {
                     tx.rollback().map_err(db)?;

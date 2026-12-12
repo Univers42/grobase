@@ -185,7 +185,7 @@ async fn seek_index_waits() {
     let third = execute(
         pool.get().await.unwrap(),
         request(seek(json!([]))),
-        None,
+        (None, "t".into()),
         [0; 32],
     );
     tokio::pin!(third);

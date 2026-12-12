@@ -176,6 +176,7 @@ pub(in crate::sqlite) fn plan(
         count_sql: format!("SELECT count(*) FROM {}{scope}", table.name),
         count_params,
         budget: budget(opts)?,
+        index: None,
     };
     finish(&mut plan, opts, &order, (&table, &scope))?;
     if plan.scan.is_none() {
@@ -198,14 +199,31 @@ fn finish(
         from.push_str(if scope.is_empty() { " WHERE " } else { " AND " });
         from.push_str(&seek::seek(plan, order, edge)?);
     }
-    plan.sql = select(plan, order, from)?;
+    let (sql, cut) = select(plan, order, from)?;
+    plan.sql = sql;
+    plan.index = table.has_rowid.then(|| order_index::Spec {
+        rows: format!(
+            "SELECT rowid FROM {}{scope} ORDER BY {}",
+            table.name,
+            sort_clause(order, false)
+        ),
+        span: format!("SELECT min(rowid),max(rowid) FROM {}", table.name),
+        cut,
+        joiner: if scope.is_empty() && edge.is_null() {
+            " WHERE "
+        } else {
+            " AND "
+        },
+        seeking: !edge.is_null(),
+    });
     Ok(())
 }
 
+/// Returns the statement and the byte offset where its WHERE clause ends.
 /// Caveat: a text/blob key becomes four times as large after the two
 /// hex encodings. A key above 64 KiB cannot fit the 256 KiB request body.
 /// Preserve an overflow flag instead of issuing a silently truncated edge.
-fn select(plan: &Plan, order: &Order, from: String) -> Result<String> {
+fn select(plan: &Plan, order: &Order, from: String) -> Result<(String, usize)> {
     let mut projection = plan
         .fields
         .iter()
@@ -219,10 +237,11 @@ fn select(plan: &Plan, order: &Order, from: String) -> Result<String> {
     } else {
         " LIMIT ? OFFSET ?"
     };
-    Ok(format!(
-        "SELECT {} {from} ORDER BY {}{paging}",
-        projection.join(","),
-        sort_clause(order, plan.back)
+    let head = format!("SELECT {} {from}", projection.join(","));
+    let cut = head.len();
+    Ok((
+        format!("{head} ORDER BY {}{paging}", sort_clause(order, plan.back)),
+        cut,
     ))
 }
 

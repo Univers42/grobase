@@ -101,7 +101,7 @@ impl EngineAdapter for SqliteEngineAdapter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     #[path = "../../window_tests/changes.rs"]
     mod changes;
@@ -119,7 +119,7 @@ mod tests {
         dir
     }
 
-    fn mount(dsn: &str) -> DatabaseMount {
+    pub(in crate::sqlite) fn mount(dsn: &str) -> DatabaseMount {
         DatabaseMount {
             id: "m".into(),
             tenant_id: "t".into(),
@@ -140,7 +140,7 @@ mod tests {
         }
     }
 
-    fn adapter() -> SqliteEngineAdapter {
+    pub(in crate::sqlite) fn adapter() -> SqliteEngineAdapter {
         SqliteEngineAdapter::new(Arc::new(EnvMountResolver::default()))
     }
 
@@ -152,7 +152,7 @@ mod tests {
         }
     }
 
-    fn identity() -> RequestIdentity {
+    pub(in crate::sqlite) fn identity() -> RequestIdentity {
         RequestIdentity {
             tenant_id: "t".into(),
             project_id: None,

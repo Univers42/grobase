@@ -1,0 +1,205 @@
+//! Router-wide bookkeeping: ready vectors in LRU order, the one build in
+//! flight (OI10), and keys recently refused so a hopeless build is not retried
+//! on every page.
+//! Caveat (F4): a ready entry is trusted only after the hit re-checks
+//! data_version and the file identity; this registry never validates it.
+//! Caveat: refusals are remembered for 10 minutes. A table that shrinks
+//! below the cap in that window is still served by the slow path until then.
+use super::super::super::journal::Identity;
+use super::super::super::readers::Lease;
+use super::rowids::Rowids;
+use rusqlite::Connection;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+const READY_MAX: usize = 16;
+const REFUSED_MAX: usize = 64;
+const REFUSED_TTL: Duration = Duration::from_secs(600);
+
+pub(super) type Key = [u8; 32];
+
+pub(super) struct Entry {
+    pub(super) key: Key,
+    pub(super) path: Arc<str>,
+    pub(super) rowids: Rowids,
+    pub(super) version: i64,
+    pub(super) identity: Identity,
+    pub(super) conn: Mutex<Connection>,
+    pub(super) lease: Lease,
+}
+
+pub(super) struct Build {
+    key: Key,
+    path: Arc<str>,
+    wanted: Mutex<Instant>,
+}
+
+impl Build {
+    /// OI11: a build nobody has asked for lately is a build for a view the user left.
+    pub(super) fn idle(&self) -> Duration {
+        lock(&self.wanted).elapsed()
+    }
+}
+
+pub(super) enum Found {
+    Ready(Arc<Entry>),
+    Busy,
+    Absent,
+}
+
+pub(super) enum Outcome {
+    Discarded,
+    Refused,
+    Cancelled,
+}
+
+struct State {
+    ready: Vec<Arc<Entry>>,
+    building: Option<Arc<Build>>,
+    refused: Vec<(Key, Instant)>,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    ready: Vec::new(),
+    building: None,
+    refused: Vec::new(),
+});
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn find(key: &Key) -> Found {
+    let mut state = lock(&STATE);
+    state.ready.retain(|entry| !entry.lease.is_closed());
+    state.refused.retain(|(_, at)| at.elapsed() < REFUSED_TTL);
+    if let Some(build) = state.building.as_ref().filter(|build| build.key == *key) {
+        *lock(&build.wanted) = Instant::now();
+        return Found::Busy;
+    }
+    if state.refused.iter().any(|(refused, _)| refused == key) {
+        return Found::Busy;
+    }
+    match state.ready.iter().position(|entry| entry.key == *key) {
+        Some(index) => {
+            let entry = state.ready.remove(index);
+            state.ready.push(Arc::clone(&entry));
+            Found::Ready(entry)
+        }
+        None => Found::Absent,
+    }
+}
+
+pub(super) fn claim(key: Key, path: &Arc<str>) -> Option<Arc<Build>> {
+    let mut state = lock(&STATE);
+    if state.building.is_some() {
+        return None;
+    }
+    let build = Arc::new(Build {
+        key,
+        path: Arc::clone(path),
+        wanted: Mutex::new(Instant::now()),
+    });
+    state.building = Some(Arc::clone(&build));
+    Some(build)
+}
+
+pub(super) fn finish(build: &Arc<Build>, result: Result<Entry, Outcome>) {
+    let mut state = lock(&STATE);
+    if state
+        .building
+        .as_ref()
+        .is_some_and(|b| Arc::ptr_eq(b, build))
+    {
+        state.building = None;
+    }
+    let what = match result {
+        Ok(entry) => {
+            if state.ready.len() >= READY_MAX {
+                state.ready.remove(0);
+            }
+            state.ready.push(Arc::new(entry));
+            "ready"
+        }
+        Err(Outcome::Refused) => {
+            if state.refused.len() >= REFUSED_MAX {
+                state.refused.remove(0);
+            }
+            state.refused.push((build.key, Instant::now()));
+            "refused"
+        }
+        Err(Outcome::Discarded) => "discarded",
+        Err(Outcome::Cancelled) => "cancelled",
+    };
+    note(&build.path, what);
+}
+
+/// OI2/OI3/OI5: a vector that failed a check is gone; the next miss rebuilds it.
+pub(super) fn drop_entry(entry: &Arc<Entry>) {
+    lock(&STATE)
+        .ready
+        .retain(|ready| !Arc::ptr_eq(ready, entry));
+    note(&entry.path, "dropped");
+}
+
+/// OI9: free the least recently used vector. False when none is left.
+pub(super) fn evict_lru() -> bool {
+    let mut state = lock(&STATE);
+    if state.ready.is_empty() {
+        return false;
+    }
+    let evicted = state.ready.remove(0);
+    drop(state);
+    note(&evicted.path, "evicted");
+    true
+}
+
+pub(super) fn note(path: &str, what: &'static str) {
+    tracing::debug!(path, what, "sqlite order index");
+    #[cfg(test)]
+    lock(&test_log::LOG).push((path.to_owned(), what));
+}
+
+#[cfg(test)]
+pub(super) use test_log::{count, hits, on_build, outcomes, run_hook};
+
+#[cfg(test)]
+mod test_log {
+    use super::{lock, STATE};
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    type Hook = Box<dyn FnOnce() + Send>;
+    pub(super) static LOG: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
+    static HOOKS: Mutex<BTreeMap<String, Hook>> = Mutex::new(BTreeMap::new());
+
+    pub(in super::super) fn outcomes(path: &str) -> Vec<&'static str> {
+        let log = lock(&LOG);
+        log.iter()
+            .filter(|(at, _)| at == path)
+            .map(|(_, what)| *what)
+            .collect()
+    }
+
+    pub(in super::super) fn hits(path: &str) -> usize {
+        outcomes(path).iter().filter(|what| **what == "hit").count()
+    }
+
+    pub(in super::super) fn count(path: &str) -> usize {
+        let state = lock(&STATE);
+        state.ready.iter().filter(|e| &*e.path == path).count()
+    }
+
+    /// Run `hook` inside the next build of `path`, after its rows are read
+    /// and before its transaction ends.
+    pub(in super::super) fn on_build(path: &str, hook: impl FnOnce() + Send + 'static) {
+        lock(&HOOKS).insert(path.to_owned(), Box::new(hook));
+    }
+
+    pub(in super::super) fn run_hook(path: &str) {
+        let hook = lock(&HOOKS).remove(path);
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}

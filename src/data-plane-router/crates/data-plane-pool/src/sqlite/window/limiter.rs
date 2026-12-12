@@ -43,6 +43,15 @@ impl Limiter {
         Some((local, self.router.clone().try_acquire_owned().ok()?))
     }
 
+    /// OI10: an order-index build may not take the last heavy slot, so
+    /// a sort that cannot use the index still runs while one is being built.
+    pub(super) fn try_acquire_spare(&self, path: &str) -> Option<Permits> {
+        let local = self.database(path);
+        let permits = self.try_acquire(path)?;
+        let spare = local.available_permits() > 0 && self.router.available_permits() > 0;
+        spare.then_some(permits)
+    }
+
     /// Database first so a single mount's queue cannot reserve router slots.
     /// Caveat: Tokio checks the deadline on polling, so stalled runtimes can reply late.
     pub(super) async fn acquire(&self, path: &str) -> Result<Permits> {

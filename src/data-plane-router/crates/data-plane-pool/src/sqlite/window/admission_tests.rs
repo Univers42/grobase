@@ -141,7 +141,7 @@ async fn busy_file_allows_light_pages() {
     let third = execute(
         pool.get().await.unwrap(),
         request(json!([["x", "asc"]]), "none"),
-        None,
+        (None, "t".into()),
         [0; 32],
     );
     tokio::pin!(third);
@@ -151,7 +151,7 @@ async fn busy_file_allows_light_pages() {
     let light = execute(
         pool.get().await.unwrap(),
         request(json!([]), "none"),
-        None,
+        (None, "t".into()),
         [0; 32],
     );
     let page = timeout(Duration::from_secs(1), light)

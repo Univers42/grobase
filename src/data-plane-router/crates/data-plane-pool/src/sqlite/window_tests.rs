@@ -237,7 +237,7 @@ mod rowid_order;
 
 /// Each TSV record represents one tied group in SQLite storage-class
 /// order. Expand it by ascending PK to check every ID independently of SQL.
-fn truth_ids() -> Vec<i64> {
+pub(in crate::sqlite) fn truth_ids() -> Vec<i64> {
     include_str!("window_tests/truth.tsv")
         .lines()
         .skip(1)

@@ -129,7 +129,7 @@ impl EnginePool for SqlitePool {
             return super::window::execute(
                 self.checkout().await?,
                 operation,
-                self.owner(&identity),
+                (self.owner(&identity), identity.tenant_id.clone()),
                 self.cursor_key,
             )
             .await;

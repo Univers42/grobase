@@ -2,7 +2,7 @@ use super::*;
 use std::time::Instant;
 
 pub(super) struct Scan {
-    stride: usize,
+    pub(super) stride: usize,
     budget: Duration,
 }
 
