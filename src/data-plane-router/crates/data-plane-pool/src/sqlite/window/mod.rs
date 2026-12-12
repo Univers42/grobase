@@ -3,6 +3,7 @@ mod admission_tests;
 mod cells;
 mod cursor;
 mod limiter;
+mod order_index;
 mod query;
 #[cfg(test)]
 mod review;
