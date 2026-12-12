@@ -214,29 +214,34 @@ pub(super) async fn execute(
         .interact(move |conn| {
             let tx = conn.unchecked_transaction().map_err(db)?;
             let mut plan = plan(&tx, &op, owner.as_deref(), &key)?;
-            if plan.heavy {
-                let caller = (owner.as_deref(), &key);
-                if let Some(page) = order_index::serve(&mut plan, lookup.as_ref(), caller) {
-                    tx.rollback().map_err(db)?;
-                    return Ok(Ok(page));
-                }
+            let (page, state) = if plan.heavy {
+                order_index::serve(&mut plan, lookup.as_ref(), (owner.as_deref(), &key))
+            } else {
+                (None, None)
+            };
+            if let Some(page) = page {
+                tx.rollback().map_err(db)?;
+                return Ok(Ok(order_index::tag(page, state)));
             }
             let _permits = if plan.heavy {
                 let Some(permits) = limiter::ROUTER.try_acquire(&path) else {
                     tx.rollback().map_err(db)?;
-                    return Ok(Err((op, owner)));
+                    return Ok(Err((op, owner, state)));
                 };
                 Some(permits)
             } else {
                 None
             };
-            read_page(tx, plan, PAGE_DEADLINE).map(Ok)
+            let page = read_page(tx, plan, PAGE_DEADLINE)?;
+            Ok(Ok(order_index::tag(page, state)))
         })
         .await
         .map_err(reader_error)??;
     let page = match attempt {
         Ok(page) => page,
-        Err((op, owner)) => queued_page(reader, op, owner, key).await?,
+        Err((op, owner, state)) => {
+            order_index::tag(queued_page(reader, op, owner, key).await?, state)
+        }
     };
     let size = page["rows"].as_array().map_or(0, Vec::len);
     Ok(data_plane_core::DataResult::new(vec![page], size as u64))

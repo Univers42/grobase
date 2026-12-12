@@ -37,7 +37,8 @@ pub(super) async fn window(
 /// The same request with the switch off, then on, must answer byte for byte alike.
 pub(super) async fn both(pool: &ReaderPool, req: &Value, owner: Option<&str>) -> Value {
     let slow = window(pool, req, (owner, false)).await.unwrap();
-    let fast = window(pool, req, (owner, true)).await.unwrap();
+    let mut fast = window(pool, req, (owner, true)).await.unwrap();
+    fast.as_object_mut().unwrap().remove("order_index");
     assert_eq!(
         serde_json::to_string(&fast).unwrap(),
         serde_json::to_string(&slow).unwrap(),

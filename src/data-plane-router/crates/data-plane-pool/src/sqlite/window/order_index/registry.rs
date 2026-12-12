@@ -43,7 +43,8 @@ impl Build {
 
 pub(super) enum Found {
     Ready(Arc<Entry>),
-    Busy,
+    Building,
+    Refused,
     Absent,
 }
 
@@ -100,10 +101,10 @@ fn locate(state: &mut State, key: &Key) -> Found {
     state.refused.retain(|(_, at)| at.elapsed() < REFUSED_TTL);
     if let Some(build) = state.building.as_ref().filter(|build| build.key == *key) {
         *lock(&build.wanted) = Instant::now();
-        return Found::Busy;
+        return Found::Building;
     }
     if state.refused.iter().any(|(refused, _)| refused == key) {
-        return Found::Busy;
+        return Found::Refused;
     }
     match state.ready.iter().position(|entry| entry.key == *key) {
         Some(index) => {

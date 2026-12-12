@@ -46,6 +46,7 @@ pub(super) fn spawn(build: Arc<Build>, job: Job, permits: Permits) {
 
 fn run(build: &Arc<Build>, job: Job) -> Result<Entry, Outcome> {
     // Identity first: a file swapped after this check fails the hit's check.
+    let started = Instant::now();
     let identity = journal::check(&job.path, false).map_err(|_| Outcome::Cancelled)?;
     let mut conn = job.lease.open().map_err(|_| Outcome::Cancelled)?;
     let expired = Arc::new(AtomicBool::new(false));
@@ -65,7 +66,12 @@ fn run(build: &Arc<Build>, job: Job) -> Result<Entry, Outcome> {
         }),
         Ok(_) => Err(Outcome::Discarded),
         Err(Failure::Full) => Err(Outcome::Refused),
-        Err(Failure::Sql(_)) if expired.load(Ordering::Relaxed) => Err(Outcome::Refused),
+        Err(Failure::Sql(_)) if expired.load(Ordering::Relaxed) => {
+            // OI12: an operator sees which table stays slow, never its rows.
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            tracing::warn!(table = %job.table, elapsed_ms, "sqlite order index build refused at its deadline");
+            Err(Outcome::Refused)
+        }
         Err(Failure::Sql(err)) => {
             tracing::debug!(%err, "sqlite order index build stopped");
             Err(Outcome::Cancelled)

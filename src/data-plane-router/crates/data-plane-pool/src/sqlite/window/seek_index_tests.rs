@@ -180,6 +180,8 @@ async fn seek_index_waits() {
         .execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY);INSERT INTO t VALUES(1)")
         .unwrap();
     let pool = ReaderPool::open(path, rusqlite::OpenFlags::default());
+    // The exact page below is the switch-off shape; OI12 adds a field when on.
+    data_plane_core::capability::test_order_index(false);
     let first = limiter::ROUTER.acquire(path).await.unwrap();
     let _second = limiter::ROUTER.acquire(path).await.unwrap();
     let third = execute(

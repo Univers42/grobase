@@ -20,6 +20,8 @@ mod snapshot_tests;
 #[cfg(test)]
 mod stale_tests;
 #[cfg(test)]
+mod state_tests;
+#[cfg(test)]
 mod tests;
 
 use super::super::readers::{Lease, Reader};
@@ -34,6 +36,8 @@ use std::sync::Arc;
 /// What a heavy plan needs to be answered from a vector; `None` for tables
 /// without a usable rowid (WITHOUT ROWID, or a column named rowid).
 pub(super) struct Spec {
+    /// The quoted table name, for logs only.
+    pub(super) table: String,
     /// Every rowid the scope matches, in the request's forward order.
     pub(super) rows: String,
     pub(super) span: String,
@@ -53,6 +57,7 @@ pub(super) struct Lookup {
 
 struct Job {
     key: Key,
+    table: String,
     path: Arc<str>,
     lease: Lease,
     rows: String,
@@ -70,56 +75,72 @@ pub(super) fn lookup(reader: &Reader, tenant: String) -> Option<Lookup> {
     })
 }
 
-/// A page from a valid vector, or `None` for the slow path. An absent vector
-/// starts a build when the router has a spare permit (OI10).
+/// The OI12 state of a window's vector, as the `order_index` response field.
+pub(super) type State = Option<&'static str>;
+
+/// A page from a valid vector (`None` for the slow path) and the vector's
+/// state; the state is `None` when the order index does not apply. An absent
+/// vector starts a build when the router has a spare permit (OI10).
 pub(super) fn serve(
     plan: &mut Plan,
     lookup: Option<&Lookup>,
     caller: (Option<&str>, &[u8; 32]),
-) -> Option<Value> {
-    let lookup = lookup?;
-    let spec = plan.index.take()?;
+) -> (Option<Value>, State) {
+    let (Some(lookup), Some(spec)) = (lookup, plan.index.take()) else {
+        return (None, None);
+    };
     let key = key(lookup, &spec, caller, &plan.count_params);
-    let page = match registry::find(&key) {
-        Found::Ready(entry) => match slice::serve(&entry, plan, &spec) {
-            Ok(Hit::Page(page)) => {
-                registry::note(&entry.path, "hit");
-                Some(page)
-            }
-            // The writer will let go; the vector is checked again on the next hit.
-            Ok(Hit::Locked) => {
-                registry::note(&entry.path, "locked");
-                None
-            }
-            Ok(Hit::Stale) => {
-                registry::drop_entry(&entry);
-                None
-            }
-            Err(err) => {
-                tracing::warn!(%err, "sqlite order index hit failed; using the slow path");
-                registry::drop_entry(&entry);
-                None
-            }
-        },
-        Found::Absent => {
-            start(lookup, key, &spec, plan);
-            None
-        }
-        Found::Busy => None,
+    let answer = match registry::find(&key) {
+        Found::Ready(entry) => hit(&entry, plan, &spec),
+        Found::Absent if start(lookup, key, &spec, plan) => (None, "building"),
+        Found::Absent => (None, "waiting"),
+        Found::Building => (None, "building"),
+        Found::Refused => (None, "refused"),
     };
     plan.index = Some(spec);
+    (answer.0, Some(answer.1))
+}
+
+fn hit(
+    entry: &Arc<registry::Entry>,
+    plan: &mut Plan,
+    spec: &Spec,
+) -> (Option<Value>, &'static str) {
+    match slice::serve(entry, plan, spec) {
+        Ok(Hit::Page(page)) => {
+            registry::note(&entry.path, "hit");
+            return (Some(page), "ready");
+        }
+        // The writer will let go; the vector is checked again on the next hit.
+        Ok(Hit::Locked) => registry::note(&entry.path, "locked"),
+        Ok(Hit::Stale) => registry::drop_entry(entry),
+        Err(err) => {
+            tracing::warn!(%err, "sqlite order index hit failed; using the slow path");
+            registry::drop_entry(entry);
+        }
+    }
+    (None, "waiting")
+}
+
+/// OI12: an additive field, absent whenever the switch is off.
+pub(super) fn tag(mut page: Value, state: State) -> Value {
+    if let (Some(state), Some(fields)) = (state, page.as_object_mut()) {
+        fields.insert("order_index".into(), state.into());
+    }
     page
 }
 
-fn start(lookup: &Lookup, key: Key, spec: &Spec, plan: &Plan) {
+/// Whether a build began for `key`.
+fn start(lookup: &Lookup, key: Key, spec: &Spec, plan: &Plan) -> bool {
     let Some(permits) = limiter::ROUTER.try_acquire_spare(&lookup.path) else {
-        return;
+        return false;
     };
     let Some(build) = registry::claim(key, &lookup.path) else {
-        return;
+        return false;
     };
     let job = Job {
         key,
+        table: spec.table.clone(),
         path: Arc::clone(&lookup.path),
         lease: lookup.lease.clone(),
         rows: spec.rows.clone(),
@@ -128,6 +149,7 @@ fn start(lookup: &Lookup, key: Key, spec: &Spec, plan: &Plan) {
         cap: lookup.cap,
     };
     build::spawn(build, job, permits);
+    true
 }
 
 /// One vector per (cursor secret, tenant, owner, file, order + scope, filter

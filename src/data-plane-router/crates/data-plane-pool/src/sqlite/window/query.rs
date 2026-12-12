@@ -202,6 +202,7 @@ fn finish(
     let (sql, cut) = select(plan, order, from)?;
     plan.sql = sql;
     plan.index = table.has_rowid.then(|| order_index::Spec {
+        table: table.name.clone(),
         rows: format!(
             "SELECT rowid FROM {}{scope} ORDER BY {}",
             table.name,
