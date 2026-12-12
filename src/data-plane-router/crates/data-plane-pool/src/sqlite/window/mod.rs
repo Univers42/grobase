@@ -2,6 +2,7 @@
 mod admission_tests;
 mod cells;
 mod cursor;
+mod deadline;
 mod guard;
 mod limiter;
 mod order_index;
@@ -18,6 +19,9 @@ mod seek_index_tests;
 pub(super) use cells::nonfinite;
 use cursor::{Param, Signer};
 use data_plane_core::{DataOperation, DataPlaneError, DataPlaneResult as Result};
+#[cfg(test)]
+use deadline::shorten;
+use deadline::{page_deadline, PAGE_DEADLINE};
 pub(super) use guard::{guard_write, write_guard, WriteGuard};
 pub(super) use order_index::purge;
 pub(super) use query::plan;
@@ -25,8 +29,6 @@ use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalE
 use schema::{quote, Column, Table};
 use serde_json::{json, Value};
 use std::time::Duration;
-
-const PAGE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// A pool replacement deliberately invalidates outstanding cursors.
 /// Caveat: UUIDv7 includes timestamps and counters, so hashing four UUIDs
@@ -67,6 +69,7 @@ pub(super) struct Plan {
     index: Option<order_index::Spec>,
 }
 
+#[cfg(test)]
 pub(super) fn run(
     conn: &Connection,
     op: &DataOperation,
@@ -194,7 +197,8 @@ async fn queued_page(
         .await?
         .interact(move |conn| {
             let _permits = permits;
-            run(conn, &op, owner.as_deref(), &key)
+            let caller = (owner.as_deref(), &key);
+            run_with_deadline(conn, &op, caller, page_deadline(&path))
         })
         .await
         .map_err(reader_error)?
@@ -232,7 +236,7 @@ pub(super) async fn execute(
             } else {
                 None
             };
-            let page = read_page(tx, plan, PAGE_DEADLINE)?;
+            let page = read_page(tx, plan, page_deadline(&path))?;
             Ok(Ok(order_index::tag(page, state)))
         })
         .await

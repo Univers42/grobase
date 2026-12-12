@@ -9,7 +9,7 @@
 //! request costs about log2(n) one-row probes, each prepared afresh.
 use super::super::super::journal;
 use super::super::cursor::Param;
-use super::super::{cells, db, Plan, Result, PAGE_DEADLINE};
+use super::super::{cells, db, page_deadline, Plan, Result};
 use super::registry::Entry;
 use super::Spec;
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, ErrorCode};
@@ -37,7 +37,7 @@ pub(super) fn serve(entry: &Entry, plan: &mut Plan, spec: &Spec) -> Result<Hit> 
     let mut conn = entry.conn.lock().unwrap_or_else(PoisonError::into_inner);
     #[cfg(test)]
     super::registry::run_hook(&entry.path);
-    let deadline = Instant::now() + PAGE_DEADLINE;
+    let deadline = Instant::now() + page_deadline(&entry.path);
     conn.progress_handler(1000, Some(move || Instant::now() >= deadline))
         .map_err(db)?;
     let hit = checked(&conn, entry, plan, spec);
