@@ -34,12 +34,46 @@ struct Wire {
     options: serde_json::Map<String, Value>,
 }
 
+/// Keep duplicate fields visible to Serde and supply the internal empty
+/// resource only for a standalone database-wide poll.
+struct OperationVisitor;
+
+impl<'de> serde::de::Visitor<'de> for OperationVisitor {
+    type Value = Wire;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a data operation object")
+    }
+
+    fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Wire, M::Error> {
+        let mut fields = Vec::new();
+        while let Some(entry) = map.next_entry::<String, Value>()? {
+            fields.push(entry);
+        }
+        if fields
+            .iter()
+            .any(|(key, value)| key == "op" && value == "changes")
+        {
+            if fields.len() != 1 {
+                return Err(serde::de::Error::custom(
+                    "changes is database-wide; send only op",
+                ));
+            }
+            fields.push(("resource".into(), Value::String(String::new())));
+        }
+        Wire::deserialize(
+            serde::de::value::MapDeserializer::<_, serde_json::Error>::new(fields.into_iter()),
+        )
+        .map_err(serde::de::Error::custom)
+    }
+}
+
 impl<'de> Deserialize<'de> for DataOperation {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if !crate::capability::window_enabled() {
             return Self::deserialize(deserializer);
         }
-        let Wire { mut base, options } = Wire::deserialize(deserializer)?;
+        let Wire { mut base, options } = deserializer.deserialize_map(OperationVisitor)?;
         if base.op == DataOperationKind::Window {
             if base.data.is_some() {
                 return Err(serde::de::Error::custom(
@@ -54,6 +88,9 @@ impl<'de> Deserialize<'de> for DataOperation {
 
 impl Serialize for DataOperation {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.op == DataOperationKind::Changes {
+            return serde_json::json!({"op":"changes"}).serialize(serializer);
+        }
         if self.op != DataOperationKind::Window {
             return Self::serialize(self, serializer);
         }

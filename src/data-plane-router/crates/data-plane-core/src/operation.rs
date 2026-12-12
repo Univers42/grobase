@@ -28,13 +28,14 @@ pub enum DataOperationKind {
     /// [`AggregateSpec`] lives in [`DataOperation::aggregate`].
     Aggregate,
     Window,
+    Changes,
 }
 
 impl DataOperationKind {
     /// Every operation kind, for exhaustive iteration (the capability-honesty
     /// gate, the planner, tests). One canonical list so the "all ops" array
     /// isn't hand-copied across the codebase.
-    pub const ALL: [DataOperationKind; 9] = [
+    pub const ALL: [DataOperationKind; 10] = [
         Self::List,
         Self::Get,
         Self::Insert,
@@ -44,6 +45,7 @@ impl DataOperationKind {
         Self::Batch,
         Self::Aggregate,
         Self::Window,
+        Self::Changes,
     ];
 
     /// The wire name (`insert`/`update`/…) — the snake_case serde tag as a
@@ -61,6 +63,7 @@ impl DataOperationKind {
             Self::Batch => "batch",
             Self::Aggregate => "aggregate",
             Self::Window => "window",
+            Self::Changes => "changes",
         }
     }
 }
@@ -263,9 +266,13 @@ impl DataOperation {
         for (idx, item) in raw.iter().enumerate() {
             let sub: DataOperation = serde_json::from_value(item.clone())
                 .map_err(|e| format!("batch item {idx} is not a valid operation: {e}"))?;
-            if sub.op == DataOperationKind::Window {
+            if matches!(
+                sub.op,
+                DataOperationKind::Window | DataOperationKind::Changes
+            ) {
                 return Err(format!(
-                    "batch item {idx}: send window as a standalone read"
+                    "batch item {idx}: send {} as a standalone read",
+                    sub.op.wire_name()
                 ));
             }
             if sub.op == DataOperationKind::Batch {

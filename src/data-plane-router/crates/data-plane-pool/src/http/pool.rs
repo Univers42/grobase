@@ -104,6 +104,12 @@ impl EnginePool for HttpPool {
                 });
                 (Method::PUT, path, operation.data.clone())
             }
+            DataOperationKind::Changes => {
+                return Err(DataPlaneError::UnsupportedCapability {
+                    engine: "http".into(),
+                    capability: "changes".into(),
+                })
+            }
             DataOperationKind::Window | DataOperationKind::Batch | DataOperationKind::Aggregate => {
                 return Err(DataPlaneError::NotImplemented {
                     feature: "http batch/aggregate operation (not implemented)".to_string(),

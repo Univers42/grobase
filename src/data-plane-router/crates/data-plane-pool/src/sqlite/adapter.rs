@@ -103,6 +103,8 @@ impl EngineAdapter for SqliteEngineAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[path = "../../window_tests/changes.rs"]
+    mod changes;
     mod journal_tests;
 
     use crate::resolver::EnvMountResolver;

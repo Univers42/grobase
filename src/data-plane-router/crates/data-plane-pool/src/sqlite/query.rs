@@ -44,7 +44,9 @@ pub(super) fn build_plan(op: &DataOperation, owner: Option<&str>) -> DataPlaneRe
         DataOperationKind::Delete => build_delete(op, owner),
         DataOperationKind::Upsert => build_upsert(op, owner),
         DataOperationKind::Aggregate => build_aggregate(op, owner),
-        DataOperationKind::Window => Err(crate::unsupported_window("sqlite batch")),
+        ref kind @ (DataOperationKind::Window | DataOperationKind::Changes) => {
+            Err(crate::unsupported_window("sqlite batch", kind))
+        }
         DataOperationKind::Batch => Err(crate::nested_batch("nested batch is not allowed")),
     }
 }

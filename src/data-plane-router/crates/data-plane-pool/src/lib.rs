@@ -154,10 +154,13 @@ pub(crate) fn pools_shared(mount: &data_plane_core::DatabaseMount) -> bool {
     feature = "mongodb",
     feature = "dynamodb"
 ))]
-fn unsupported_window(engine: &str) -> data_plane_core::DataPlaneError {
+fn unsupported_window(
+    engine: &str,
+    kind: &data_plane_core::DataOperationKind,
+) -> data_plane_core::DataPlaneError {
     data_plane_core::DataPlaneError::UnsupportedCapability {
         engine: engine.into(),
-        capability: "window (use a standalone SQLite read)".into(),
+        capability: format!("{} (use a standalone SQLite read)", kind.wire_name()),
     }
 }
 

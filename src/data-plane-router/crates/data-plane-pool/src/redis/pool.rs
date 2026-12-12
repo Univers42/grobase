@@ -96,7 +96,9 @@ impl RedisPool {
             DataOperationKind::Update => run_update(&mut conn, &prefix, operation).await,
             DataOperationKind::Delete => run_delete(&mut conn, &prefix, operation).await,
             DataOperationKind::Upsert => run_upsert(&mut conn, &prefix, operation).await,
-            DataOperationKind::Window => Err(crate::unsupported_window("redis")),
+            ref kind @ (DataOperationKind::Window | DataOperationKind::Changes) => {
+                Err(crate::unsupported_window("redis", kind))
+            }
             DataOperationKind::Batch => Err(crate::nested_batch("nested batches are not allowed")),
             DataOperationKind::Aggregate => Err(DataPlaneError::NotImplemented {
                 feature: "redis aggregate operation (not implemented)".to_string(),

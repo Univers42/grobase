@@ -46,6 +46,13 @@ pub(crate) fn window_check(
     enabled: bool,
     transaction: bool,
 ) -> Result<(), Response> {
+    if *op == DataOperationKind::Changes && transaction {
+        return Err(api_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_changes",
+            "Send changes outside a transaction",
+        ));
+    }
     if *op != DataOperationKind::Window {
         return Ok(());
     }

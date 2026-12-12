@@ -45,7 +45,11 @@ struct Inner {
 
 pub(super) struct ReaderPool {
     inner: Arc<Inner>,
+    observer: tokio::sync::Mutex<Option<Observer>>,
 }
+
+mod changes;
+use changes::Observer;
 
 #[cfg(test)]
 pub(super) struct PoolStatus {
@@ -62,6 +66,7 @@ pub(super) struct Reader {
 impl ReaderPool {
     pub(super) fn open(path: &str, flags: OpenFlags) -> Self {
         Self {
+            observer: tokio::sync::Mutex::default(),
             inner: Arc::new(Inner {
                 path: Arc::from(path),
                 flags,

@@ -38,7 +38,9 @@ pub(super) async fn enforce_pre_execution(
     if let Err(message) = validate_identity_mount(state, &request.identity, &request.mount) {
         return Err(bad_request(message));
     }
-    if request.operation.resource.trim().is_empty() {
+    if request.operation.resource.trim().is_empty()
+        && request.operation.op != data_plane_core::DataOperationKind::Changes
+    {
         return Err(bad_request("operation.resource is required".to_string()));
     }
     reject_unexecutable_engine(request)?;

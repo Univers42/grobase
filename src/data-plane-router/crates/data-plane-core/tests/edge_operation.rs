@@ -26,8 +26,8 @@ use std::collections::BTreeMap;
 // ════════════════════════════════════════════════════════════════════════════
 
 #[test]
-fn all_contains_exactly_nine_kinds() {
-    assert_eq!(DataOperationKind::ALL.len(), 9);
+fn all_contains_exactly_ten_kinds() {
+    assert_eq!(DataOperationKind::ALL.len(), 10);
 }
 
 #[test]
@@ -51,6 +51,7 @@ fn wire_name_is_the_documented_string_per_kind() {
     assert_eq!(DataOperationKind::Batch.wire_name(), "batch");
     assert_eq!(DataOperationKind::Aggregate.wire_name(), "aggregate");
     assert_eq!(DataOperationKind::Window.wire_name(), "window");
+    assert_eq!(DataOperationKind::Changes.wire_name(), "changes");
 }
 
 #[test]

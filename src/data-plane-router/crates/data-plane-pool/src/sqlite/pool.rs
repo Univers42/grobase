@@ -75,7 +75,8 @@ impl SqlitePool {
     }
 
     fn owner(&self, identity: &RequestIdentity) -> Option<String> {
-        self.owner_scoped.then(|| owner_of(identity))
+        self.owner_scoped
+            .then(|| identity.owner_principal().to_owned())
     }
 
     /// Enqueue a job on the writer thread and await its (post-commit) reply.
@@ -136,7 +137,12 @@ impl EnginePool for SqlitePool {
             });
         }
         let owner = self.owner(&identity);
-
+        if operation.op == DataOperationKind::Changes {
+            return self
+                .pool
+                .changes(&identity.tenant_id, owner.as_deref())
+                .await;
+        }
         // Batch (atomic: a poison item rolls the whole batch back) runs on the
         // writer thread inside its own savepoint within the group transaction.
         if operation.op == DataOperationKind::Batch {
@@ -291,8 +297,4 @@ impl EnginePool for SqlitePool {
             status: SchemaDdlStatus::Applied,
         })
     }
-}
-
-fn owner_of(identity: &RequestIdentity) -> String {
-    identity.owner_principal().to_string()
 }

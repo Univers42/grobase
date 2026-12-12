@@ -63,7 +63,7 @@ pub(super) async fn execute_query(
 fn mask_action_for(op: &DataOperationKind) -> &'static str {
     use DataOperationKind::*;
     match op {
-        List | Get | Window => "select",
+        List | Get | Window | Changes => "select",
         Upsert | Update => "update",
         Insert => "insert",
         Delete => "delete",

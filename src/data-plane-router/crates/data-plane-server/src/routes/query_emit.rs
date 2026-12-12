@@ -64,7 +64,10 @@ pub(super) async fn finalize_success(
     if let Err(resp) = apply_abac_mask(state, ctx, &mut result) {
         return resp;
     }
-    if ctx.audit_op == data_plane_core::DataOperationKind::Window {
+    if matches!(
+        ctx.audit_op,
+        data_plane_core::DataOperationKind::Window | data_plane_core::DataOperationKind::Changes
+    ) {
         return match result.rows.pop() {
             Some(page) => Json(page).into_response(),
             None => api_err(
@@ -265,7 +268,11 @@ fn apply_abac_mask(
         ));
     }
     if let Some(mask) = decision.mask {
-        if ctx.audit_op == data_plane_core::DataOperationKind::Window {
+        if matches!(
+            ctx.audit_op,
+            data_plane_core::DataOperationKind::Window
+                | data_plane_core::DataOperationKind::Changes
+        ) {
             return Err(api_err(
                 StatusCode::FORBIDDEN,
                 "forbidden",
