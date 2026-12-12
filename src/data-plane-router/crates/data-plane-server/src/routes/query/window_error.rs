@@ -70,4 +70,25 @@ mod tests {
             r#"{"error":"invalid_window","message":"window: window_page_timeout: x","order_index":"building"}"#
         );
     }
+
+    /// OI27 and OI28: the client contract's deep-offset 422, with the message the
+    /// sqlite engine produces (`deep_arms_tests::CAPPED`), untagged and tagged.
+    #[tokio::test]
+    async fn deep_offset_body_is_the_cap_with_the_vector_state() {
+        let capped = DataPlaneError::InvalidRequest {
+            message: "window: window_offset: request at most 1023 rows".into(),
+        };
+        assert_eq!(
+            body_of(&capped).await,
+            r#"{"error":"invalid_window","message":"window: window_offset: request at most 1023 rows"}"#
+        );
+        let waiting = DataPlaneError::OrderIndex {
+            inner: Box::new(capped),
+            state: "waiting",
+        };
+        assert_eq!(
+            body_of(&waiting).await,
+            r#"{"error":"invalid_window","message":"window: window_offset: request at most 1023 rows","order_index":"waiting"}"#
+        );
+    }
 }
