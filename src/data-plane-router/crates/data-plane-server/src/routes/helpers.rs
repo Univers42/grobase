@@ -91,31 +91,7 @@ pub(super) fn require_capability(
 }
 
 mod status;
-use status::error_status_code;
-
-pub(crate) fn map_data_plane_error(err: &DataPlaneError) -> axum::response::Response {
-    let (status, code) = error_status_code(err);
-    (
-        status,
-        Json(ApiError {
-            error: code.to_string(),
-            message: public_message(err),
-        }),
-    )
-        .into_response()
-}
-
-/// The message a caller may see for `err`. A `Backend` (502) failure carries
-/// transport/pool detail — hosts, DSN fragments, upstream URLs — so the caller
-/// gets a fixed sentence and the detail goes to the server log (M-1). Every
-/// caller-actionable class (conflict, invalid request, not found, …) keeps its text.
-fn public_message(err: &DataPlaneError) -> String {
-    if let DataPlaneError::Backend { .. } = err {
-        tracing::warn!(error = %err, "data-plane backend error (detail withheld from the response)");
-        return "the data backend failed to process the request".to_string();
-    }
-    err.to_string()
-}
+pub(crate) use status::map_data_plane_error;
 
 /// Shape a data-plane result into the wire response every execute-on-pool
 /// handler returns: `200 OK` + the JSON payload on success, the central

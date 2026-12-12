@@ -17,10 +17,12 @@ use axum::extract::State;
 use axum::response::IntoResponse;
 mod body;
 pub(crate) use body::{window_check, QueryBody};
+mod window_error;
 use data_plane_core::{
     DataOperation, DataOperationKind, DatabaseMount, PoolRegistry, RequestIdentity,
 };
 use serde::Deserialize;
+use window_error::window_error;
 
 use super::query_emit::{self, EmitCtx};
 use super::state::AppState;
@@ -232,42 +234,9 @@ async fn run_query_inner(
     }
 }
 
-fn window_error(
-    op: &DataOperationKind,
-    err: &data_plane_core::DataPlaneError,
-) -> Option<axum::response::Response> {
-    let data_plane_core::DataPlaneError::InvalidRequest { message } = err else {
-        return None;
-    };
-    matches!(op, DataOperationKind::Window | DataOperationKind::SeekIndex).then(|| {
-        super::helpers::api_err(
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_window",
-            message,
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn sqlite_window_error_by_operation() {
-        let err = data_plane_core::DataPlaneError::InvalidRequest {
-            message: "window: write".into(),
-        };
-        assert!(window_error(&DataOperationKind::Update, &err).is_none());
-        assert_eq!(query_emit::finalize_error(&err).status(), 400);
-        let timeout = data_plane_core::DataPlaneError::InvalidRequest {
-            message: "window_page_timeout".into(),
-        };
-        assert_eq!(
-            window_error(&DataOperationKind::Window, &timeout)
-                .unwrap()
-                .status(),
-            422
-        );
-    }
     #[test]
     fn window_sqlite_body_boundary_and_transaction() {
         let op = DataOperationKind::Window;
