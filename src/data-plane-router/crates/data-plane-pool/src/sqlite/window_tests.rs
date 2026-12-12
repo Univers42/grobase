@@ -230,6 +230,7 @@ fn window_sqlite_limits() {
     }
 }
 
+mod app_plan;
 mod fidelity;
 mod filters;
 mod rowid_order;
