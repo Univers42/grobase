@@ -211,7 +211,10 @@ impl EnginePool for PostgresPool {
         };
         // A refused statement is an honest "unknown", never a probe error.
         let server_version = match client.query_one(version_sql, &[]).await {
-            Ok(row) => normalise_version(&row.get::<_, String>(0)),
+            Ok(row) => row
+                .try_get::<_, String>(0)
+                .map(|s| normalise_version(&s))
+                .unwrap_or_else(|_| "unknown".into()),
             Err(_) => "unknown".into(),
         };
         // Behind a pooler, pg_stat_ssl describes the pooler→postgres hop, not ours.

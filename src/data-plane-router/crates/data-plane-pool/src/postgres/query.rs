@@ -16,6 +16,7 @@
 use super::adapter::PostgresPool;
 use super::convert::{as_param_refs, backend};
 use super::filter::{append_owner_predicate, build_order_by, build_where, compile_filter, Pred};
+use super::row::{decode_row, decode_rows};
 use super::search::{build_search, build_vector_order};
 use super::BoxedParam;
 use crate::ident::quote_ident;
@@ -102,7 +103,7 @@ pub(super) async fn run_aggregate<C: tokio_postgres::GenericClient + Sync>(
         .query(sql.as_str(), &as_param_refs(&params))
         .await
         .map_err(|e| backend(&e))?;
-    let data: Vec<Value> = rows.iter().map(|r| r.get::<_, Value>("row")).collect();
+    let data = decode_rows(&rows, &op.resource)?;
     let affected = data.len() as u64;
     Ok(DataResult::new(data, affected))
 }
@@ -196,7 +197,7 @@ pub(super) async fn run_list<C: tokio_postgres::GenericClient + Sync>(
         .await
         .map_err(|e| backend(&e))?;
 
-    let data: Vec<Value> = rows.iter().map(|r| r.get::<_, Value>("row")).collect();
+    let data = decode_rows(&rows, &op.resource)?;
     let affected = data.len() as u64;
     Ok(DataResult::new(data, affected))
 }
@@ -233,8 +234,10 @@ pub(super) async fn run_get<C: tokio_postgres::GenericClient + Sync>(
         .map_err(|e| backend(&e))?;
 
     let data: Vec<Value> = row
-        .map(|r| vec![r.get::<_, Value>("row")])
-        .unwrap_or_default();
+        .map(|r| decode_row(&r, &op.resource))
+        .transpose()?
+        .into_iter()
+        .collect();
     let affected = data.len() as u64;
     Ok(DataResult::new(data, affected))
 }

@@ -48,6 +48,9 @@ mod dial_tests;
 mod filter;
 mod pool;
 mod query;
+mod row;
+#[cfg(test)]
+mod row_tests;
 mod schema;
 mod search;
 mod sslmode;

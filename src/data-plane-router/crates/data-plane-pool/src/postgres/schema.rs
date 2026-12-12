@@ -17,6 +17,7 @@
 
 use super::convert::backend;
 use super::ddl::{build_pg_ddl, ddl_backend, is_duplicate_object, normalize_pg_type};
+use super::row::decode_col;
 use data_plane_core::{
     ColumnSchema, DataPlaneError, DataPlaneResult, DatabaseMount, ForeignKeyRef, MigrationRequest,
     MigrationResult, MigrationStatus, NormalizedType, SchemaDdlRequest, SchemaDdlResult,
@@ -133,10 +134,9 @@ pub(super) async fn describe_schema(
         .await
         .map_err(|e| backend(&e))?;
     for row in &enum_rows {
-        enums
-            .entry(row.get::<_, String>(0))
-            .or_default()
-            .push(row.get::<_, String>(1));
+        let typname: String = decode_col(row, 0, "pg_type")?;
+        let label: String = decode_col(row, 1, "pg_enum")?;
+        enums.entry(typname).or_default().push(label);
     }
 
     // Primary keys, per table, in key ordinal order.
@@ -155,9 +155,9 @@ pub(super) async fn describe_schema(
         .await
         .map_err(|e| backend(&e))?;
     for row in &pk_rows {
-        pks.entry(row.get::<_, String>(0))
-            .or_default()
-            .push(row.get::<_, String>(1));
+        let tbl: String = decode_col(row, 0, "information_schema.table_constraints")?;
+        let col: String = decode_col(row, 1, "information_schema.key_column_usage")?;
+        pks.entry(tbl).or_default().push(col);
     }
 
     // Foreign keys: (table, column) → referenced (table, column).
@@ -178,11 +178,15 @@ pub(super) async fn describe_schema(
         .await
         .map_err(|e| backend(&e))?;
     for row in &fk_rows {
+        let src_table: String = decode_col(row, 0, "information_schema.table_constraints")?;
+        let src_col: String = decode_col(row, 1, "information_schema.key_column_usage")?;
+        let dst_table: String = decode_col(row, 2, "information_schema.constraint_column_usage")?;
+        let dst_col: String = decode_col(row, 3, "information_schema.constraint_column_usage")?;
         fks.insert(
-            (row.get::<_, String>(0), row.get::<_, String>(1)),
+            (src_table, src_col),
             ForeignKeyRef {
-                table: row.get::<_, String>(2),
-                column: row.get::<_, String>(3),
+                table: dst_table,
+                column: dst_col,
             },
         );
     }
@@ -206,13 +210,13 @@ pub(super) async fn describe_schema(
         .map_err(|e| backend(&e))?;
     let mut views = std::collections::BTreeSet::new();
     for row in &col_rows {
-        let table: String = row.get(0);
-        let name: String = row.get(1);
-        let udt: String = row.get(2);
-        let data_type: String = row.get(3);
-        let is_nullable: String = row.get(4);
-        let default: Option<String> = row.get(5);
-        let table_type: String = row.get(6);
+        let table: String = decode_col(row, 0, "information_schema.columns")?;
+        let name: String = decode_col(row, 1, "information_schema.columns")?;
+        let udt: String = decode_col(row, 2, "information_schema.columns")?;
+        let data_type: String = decode_col(row, 3, "information_schema.columns")?;
+        let is_nullable: String = decode_col(row, 4, "information_schema.columns")?;
+        let default: Option<String> = decode_col(row, 5, "information_schema.columns")?;
+        let table_type: String = decode_col(row, 6, "information_schema.tables")?;
         if table_type.eq_ignore_ascii_case("view") {
             views.insert(table.clone());
         }

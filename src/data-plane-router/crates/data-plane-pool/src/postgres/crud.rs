@@ -17,6 +17,7 @@
 use super::adapter::PostgresPool;
 use super::convert::{as_param_refs, backend, json_param};
 use super::crud_build::{build_delete_sql, build_update_sql, build_upsert_sql};
+use super::row::{decode_row, decode_rows};
 use super::BoxedParam;
 use crate::ident::quote_ident;
 use data_plane_core::{
@@ -82,7 +83,7 @@ pub(super) async fn run_insert<C: tokio_postgres::GenericClient + Sync>(
         .await
         .map_err(|e| backend(&e))?;
 
-    Ok(DataResult::new(vec![row.get::<_, Value>("row")], 1))
+    Ok(DataResult::new(vec![decode_row(&row, &op.resource)?], 1))
 }
 
 /// Run a mutating statement. With `want_rows`, RETURNING rows are collected and
@@ -91,6 +92,7 @@ pub(super) async fn run_insert<C: tokio_postgres::GenericClient + Sync>(
 /// upsert `DO UPDATE` is an honest 0-row result, not a `query_one` 500.
 async fn execute_mutation<C: tokio_postgres::GenericClient + Sync>(
     client: &C,
+    table: &str,
     sql: &str,
     params: &[BoxedParam],
     want_rows: bool,
@@ -100,7 +102,7 @@ async fn execute_mutation<C: tokio_postgres::GenericClient + Sync>(
             .query(sql, &as_param_refs(params))
             .await
             .map_err(|e| backend(&e))?;
-        let data: Vec<Value> = rows.iter().map(|r| r.get::<_, Value>("row")).collect();
+        let data = decode_rows(&rows, table)?;
         let affected = data.len() as u64;
         Ok(DataResult::new(data, affected))
     } else {
@@ -131,7 +133,7 @@ pub(super) async fn run_update<C: tokio_postgres::GenericClient + Sync>(
     let owner = owner_scoped.then_some(principal.as_str());
     let want_rows = !matches!(op.returning, Some(ReturningMode::None));
     let (sql, params) = build_update_sql(&table, data, op.filter.as_ref(), owner, want_rows)?;
-    execute_mutation(client, &sql, &params, want_rows).await
+    execute_mutation(client, &op.resource, &sql, &params, want_rows).await
 }
 
 /// `DELETE … WHERE … AND owner_id = $ RETURNING` — owner-scoped, required
@@ -148,7 +150,7 @@ pub(super) async fn run_delete<C: tokio_postgres::GenericClient + Sync>(
     let owner = owner_scoped.then_some(principal.as_str());
     let want_rows = !matches!(op.returning, Some(ReturningMode::None));
     let (sql, params) = build_delete_sql(&table, op.filter.as_ref(), owner, want_rows)?;
-    execute_mutation(client, &sql, &params, want_rows).await
+    execute_mutation(client, &op.resource, &sql, &params, want_rows).await
 }
 
 /// `INSERT … AS t ON CONFLICT (owner_id, key…) DO UPDATE …`. Conflict key(s)
@@ -179,5 +181,5 @@ pub(super) async fn run_upsert<C: tokio_postgres::GenericClient + Sync>(
     let owner = owner_scoped.then_some(principal.as_str());
     let want_rows = !matches!(op.returning, Some(ReturningMode::None));
     let (sql, params) = build_upsert_sql(&table, data, filter, owner, want_rows)?;
-    execute_mutation(client, &sql, &params, want_rows).await
+    execute_mutation(client, &op.resource, &sql, &params, want_rows).await
 }
