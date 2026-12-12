@@ -9,6 +9,7 @@ use super::super::super::journal::Identity;
 use super::super::super::readers::Lease;
 use super::rowids::Rowids;
 use rusqlite::Connection;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,7 @@ pub(super) struct Build {
     key: Key,
     path: Arc<str>,
     wanted: Mutex<Instant>,
+    doomed: AtomicBool,
 }
 
 impl Build {
@@ -39,11 +41,25 @@ impl Build {
     pub(super) fn idle(&self) -> Duration {
         lock(&self.wanted).elapsed()
     }
+
+    /// The slow path already timed out for this key while it built: another
+    /// scan would only time out again, so requests skip it until `finish`.
+    /// Caveat: assumes the table did not shrink since that timeout — a scan
+    /// that would now fit the deadline is still refused until the build ends;
+    /// the lifetime is the build's, and OI11 cancels a build nobody asks for.
+    pub(super) fn doom(&self) {
+        note(&self.path, "timeout");
+        self.doomed.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn is_doomed(&self) -> bool {
+        self.doomed.load(Ordering::Relaxed)
+    }
 }
 
 pub(super) enum Found {
     Ready(Arc<Entry>),
-    Building,
+    Building(Arc<Build>),
     Refused,
     Absent,
 }
@@ -105,7 +121,7 @@ fn locate(state: &mut State, key: &Key) -> Found {
     state.refused.retain(|(_, at)| at.elapsed() < REFUSED_TTL);
     if let Some(build) = state.building.as_ref().filter(|build| build.key == *key) {
         *lock(&build.wanted) = Instant::now();
-        return Found::Building;
+        return Found::Building(Arc::clone(build));
     }
     if state.refused.iter().any(|(refused, _)| refused == key) {
         return Found::Refused;
@@ -129,6 +145,7 @@ pub(super) fn claim(key: Key, path: &Arc<str>) -> Option<Arc<Build>> {
         key,
         path: Arc::clone(path),
         wanted: Mutex::new(Instant::now()),
+        doomed: AtomicBool::new(false),
     });
     state.building = Some(Arc::clone(&build));
     Some(build)

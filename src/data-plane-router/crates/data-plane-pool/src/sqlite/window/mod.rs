@@ -104,7 +104,7 @@ fn read_page(tx: rusqlite::Transaction<'_>, plan: Plan, deadline: Duration) -> R
     Ok(page)
 }
 
-fn page_timeout() -> DataPlaneError {
+pub(super) fn page_timeout() -> DataPlaneError {
     invalid("window_page_timeout: the sort/filter column is not indexed or the table is too large for this query; use a narrower filter or an indexed order")
 }
 
@@ -218,37 +218,37 @@ pub(super) async fn execute(
         .interact(move |conn| {
             let tx = conn.unchecked_transaction().map_err(db)?;
             let mut plan = plan(&tx, &op, owner.as_deref(), &key)?;
-            let (page, state) = if plan.heavy {
-                order_index::serve(&mut plan, lookup.as_ref(), (owner.as_deref(), &key))
+            let (page, served) = if plan.heavy {
+                order_index::serve(&mut plan, lookup.as_ref(), (owner.as_deref(), &key))?
             } else {
-                (None, None)
+                (None, order_index::Served::default())
             };
             if let Some(page) = page {
                 tx.rollback().map_err(db)?;
-                return Ok(Ok(order_index::tag(page, state)));
+                return Ok(Ok(order_index::tag(page, &served)));
             }
             let _permits = if plan.heavy {
                 let Some(permits) = limiter::ROUTER.try_acquire(&path) else {
                     tx.rollback().map_err(db)?;
-                    return Ok(Err((op, owner, state)));
+                    return Ok(Err((op, owner, served)));
                 };
                 Some(permits)
             } else {
                 None
             };
             let page = read_page(tx, plan, page_deadline(&path))
-                .map_err(|err| order_index::tag_error(err, state))?;
-            Ok(Ok(order_index::tag(page, state)))
+                .map_err(|err| order_index::failed(err, &served))?;
+            Ok(Ok(order_index::tag(page, &served)))
         })
         .await
         .map_err(reader_error)??;
     let page = match attempt {
         Ok(page) => page,
-        Err((op, owner, state)) => {
+        Err((op, owner, served)) => {
             let page = queued_page(reader, op, owner, key)
                 .await
-                .map_err(|err| order_index::tag_error(err, state))?;
-            order_index::tag(page, state)
+                .map_err(|err| order_index::failed(err, &served))?;
+            order_index::tag(page, &served)
         }
     };
     let size = page["rows"].as_array().map_or(0, Vec::len);

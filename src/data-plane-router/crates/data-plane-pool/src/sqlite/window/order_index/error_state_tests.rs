@@ -3,8 +3,8 @@
 use super::super::{shorten, PAGE_DEADLINE};
 use super::harness::{file, pool, request, settle, window};
 use super::registry;
-use super::tag_error;
 use super::tests::MIXED;
+use super::{failed, Served};
 use data_plane_core::DataPlaneError;
 use serde_json::json;
 use std::sync::mpsc;
@@ -16,16 +16,16 @@ fn state_of(err: &DataPlaneError) -> Option<&'static str> {
 }
 
 #[test]
-fn order_index_tag_error_only_retried_errors() {
-    let busy = tag_error(DataPlaneError::WindowBusy, Some("waiting"));
+fn order_index_failed_tags_only_retried_errors() {
+    let busy = failed(DataPlaneError::WindowBusy, &Served::state("waiting"));
     assert_eq!(busy.order_index().1, Some("waiting"));
     assert!(matches!(busy.order_index().0, DataPlaneError::WindowBusy));
-    let off = tag_error(DataPlaneError::WindowBusy, None);
+    let off = failed(DataPlaneError::WindowBusy, &Served::default());
     assert!(matches!(off, DataPlaneError::WindowBusy));
     let other = DataPlaneError::InvalidRequest {
         message: "window_offset".into(),
     };
-    assert_eq!(tag_error(other, Some("ready")).order_index().1, None);
+    assert_eq!(failed(other, &Served::state("ready")).order_index().1, None);
 }
 
 /// Every read of this file times out, so the build is the only thing that

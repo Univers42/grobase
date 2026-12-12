@@ -9,6 +9,8 @@ mod build;
 #[cfg(test)]
 mod deadline_tests;
 #[cfg(test)]
+mod doomed_tests;
+#[cfg(test)]
 mod error_state_tests;
 #[cfg(test)]
 mod fallback_tests;
@@ -29,10 +31,10 @@ mod state_tests;
 mod tests;
 
 use super::super::readers::{Lease, Reader};
-use super::{limiter, Plan};
+use super::{limiter, Plan, Result};
 use data_plane_core::DataPlaneError;
 pub(in crate::sqlite) use registry::purge;
-use registry::{Found, Key};
+use registry::{Build, Found, Key};
 use rusqlite::types::Value as SqlValue;
 use serde_json::Value;
 use slice::Hit;
@@ -80,41 +82,64 @@ pub(super) fn lookup(reader: &Reader, tenant: String) -> Option<Lookup> {
     })
 }
 
-/// The OI12 state of a window's vector, as the `order_index` response field.
-pub(super) type State = Option<&'static str>;
+/// The OI12 state of a window's vector, as the `order_index` response field,
+/// and the build a slow-path timeout dooms; empty when the index does not apply.
+#[derive(Default)]
+pub(super) struct Served {
+    state: Option<&'static str>,
+    building: Option<Arc<Build>>,
+}
 
-/// A page from a valid vector (`None` for the slow path) and the vector's
-/// state; the state is `None` when the order index does not apply. An absent
-/// vector starts a build when the router has a spare permit (OI10).
+impl Served {
+    fn state(state: &'static str) -> Self {
+        Self {
+            state: Some(state),
+            building: None,
+        }
+    }
+
+    fn building(build: Arc<Build>) -> Self {
+        Self {
+            state: Some("building"),
+            building: Some(build),
+        }
+    }
+}
+
+/// A page from a valid vector (`None` for the slow path) and its `Served`.
+/// An absent vector starts a build when the router has a spare permit (OI10);
+/// a doomed build answers its timeout at once instead of scanning again.
 pub(super) fn serve(
     plan: &mut Plan,
     lookup: Option<&Lookup>,
     caller: (Option<&str>, &[u8; 32]),
-) -> (Option<Value>, State) {
+) -> Result<(Option<Value>, Served)> {
     let (Some(lookup), Some(spec)) = (lookup, plan.index.take()) else {
-        return (None, None);
+        return Ok((None, Served::default()));
     };
     let key = key(lookup, &spec, caller, &plan.count_params);
     let answer = match registry::find(&key) {
         Found::Ready(entry) => hit(&entry, plan, &spec),
-        Found::Absent if start(lookup, key, &spec, plan) => (None, "building"),
-        Found::Absent => (None, "waiting"),
-        Found::Building => (None, "building"),
-        Found::Refused => (None, "refused"),
+        Found::Building(build) if build.is_doomed() => {
+            registry::note(&lookup.path, "skipped");
+            return Err(failed(super::page_timeout(), &Served::state("building")));
+        }
+        Found::Building(build) => (None, Served::building(build)),
+        Found::Absent => match start(lookup, key, &spec, plan) {
+            Some(build) => (None, Served::building(build)),
+            None => (None, Served::state("waiting")),
+        },
+        Found::Refused => (None, Served::state("refused")),
     };
     plan.index = Some(spec);
-    (answer.0, Some(answer.1))
+    Ok(answer)
 }
 
-fn hit(
-    entry: &Arc<registry::Entry>,
-    plan: &mut Plan,
-    spec: &Spec,
-) -> (Option<Value>, &'static str) {
+fn hit(entry: &Arc<registry::Entry>, plan: &mut Plan, spec: &Spec) -> (Option<Value>, Served) {
     match slice::serve(entry, plan, spec) {
         Ok(Hit::Page(page)) => {
             registry::note(&entry.path, "hit");
-            return (Some(page), "ready");
+            return (Some(page), Served::state("ready"));
         }
         // The writer will let go; the vector is checked again on the next hit.
         Ok(Hit::Locked) => registry::note(&entry.path, "locked"),
@@ -124,12 +149,12 @@ fn hit(
             registry::drop_entry(entry);
         }
     }
-    (None, "waiting")
+    (None, Served::state("waiting"))
 }
 
 /// OI12: an additive field, absent whenever the switch is off.
-pub(super) fn tag(mut page: Value, state: State) -> Value {
-    if let (Some(state), Some(fields)) = (state, page.as_object_mut()) {
+pub(super) fn tag(mut page: Value, served: &Served) -> Value {
+    if let (Some(state), Some(fields)) = (served.state, page.as_object_mut()) {
         fields.insert("order_index".into(), state.into());
     }
     page
@@ -137,14 +162,21 @@ pub(super) fn tag(mut page: Value, state: State) -> Value {
 
 /// OI12 on the error side: the two errors a caller retries — a page timeout and
 /// a busy router — say what the vector is doing; every other error, and every
-/// error with the switch off, passes through unchanged.
-pub(super) fn tag_error(err: DataPlaneError, state: State) -> DataPlaneError {
+/// error with the switch off, passes through unchanged. A page timeout while
+/// the key builds dooms that build's slow path (`Build::doom`).
+pub(super) fn failed(err: DataPlaneError, served: &Served) -> DataPlaneError {
     let retried = match &err {
         DataPlaneError::WindowBusy => true,
-        DataPlaneError::InvalidRequest { message } => message.contains("window_page_timeout"),
+        DataPlaneError::InvalidRequest { message } => {
+            let timeout = message.contains("window_page_timeout");
+            if let (true, Some(build)) = (timeout, &served.building) {
+                build.doom();
+            }
+            timeout
+        }
         _ => false,
     };
-    match state {
+    match served.state {
         Some(state) if retried => DataPlaneError::OrderIndex {
             inner: Box::new(err),
             state,
@@ -153,14 +185,10 @@ pub(super) fn tag_error(err: DataPlaneError, state: State) -> DataPlaneError {
     }
 }
 
-/// Whether a build began for `key`.
-fn start(lookup: &Lookup, key: Key, spec: &Spec, plan: &Plan) -> bool {
-    let Some(permits) = limiter::ROUTER.try_acquire_spare(&lookup.path) else {
-        return false;
-    };
-    let Some(build) = registry::claim(key, &lookup.path) else {
-        return false;
-    };
+/// The build that began for `key`, if one did.
+fn start(lookup: &Lookup, key: Key, spec: &Spec, plan: &Plan) -> Option<Arc<Build>> {
+    let permits = limiter::ROUTER.try_acquire_spare(&lookup.path)?;
+    let build = registry::claim(key, &lookup.path)?;
     let job = Job {
         key,
         table: spec.table.clone(),
@@ -171,8 +199,8 @@ fn start(lookup: &Lookup, key: Key, spec: &Spec, plan: &Plan) -> bool {
         params: plan.count_params.clone(),
         cap: lookup.cap,
     };
-    build::spawn(build, job, permits);
-    true
+    build::spawn(Arc::clone(&build), job, permits);
+    Some(build)
 }
 
 /// One vector per (cursor secret, tenant, owner, file, order + scope, filter
