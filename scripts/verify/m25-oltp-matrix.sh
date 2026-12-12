@@ -95,9 +95,9 @@ adapter_source() { # $1 engine
 #
 # Caveat: this is a text parse, not the compiler. An adapter with no
 # SUPPORTED_OPS const that derives its list from `DataOperationKind::ALL`
-# (SQLite, whose `window` op depends on a runtime switch) is read as ALL minus
-# `window` — the descriptor's `window` flag is outside this gate's op set, and
-# the in-process honesty test covers it. An adapter that builds its list any
+# (SQLite, whose `window`, `changes` and `seek_index` ops depend on a runtime
+# switch) is read as ALL minus those three — their descriptor flags are outside
+# this gate's op set, and the in-process honesty test covers them. An adapter that builds its list any
 # other way parses as empty and fails the gate below, loudly.
 ops_from_source() { # $1 engine
   local source block
@@ -105,7 +105,7 @@ ops_from_source() { # $1 engine
   block="$(sed -n '/SUPPORTED_OPS: &\[DataOperationKind\]/,/];/p' <<<"${source}")"
   if [[ -z "${block}" && "${source}" == *'DataOperationKind::ALL'* ]]; then
     block="$(sed -n '/pub const ALL: \[DataOperationKind/,/];/p' "${OPERATION_RS}" |
-      sed 's/Self::/DataOperationKind::/; /::Window/d')"
+      sed 's/Self::/DataOperationKind::/; /::Window/d; /::Changes/d; /::SeekIndex/d')"
   fi
   sed -n 's/.*DataOperationKind::\([A-Za-z]*\).*/\1/p' <<<"${block}" |
     sed '/^ALL$/d' | tr '[:upper:]' '[:lower:]' | sort -u
