@@ -91,9 +91,13 @@ pub(super) fn find(key: &Key) -> Found {
 }
 
 /// Called after the STATE guard is gone: dropping an entry closes its connection.
+/// Each entry is dropped before it is noted, so a test that sees "purged"
+/// also sees the vector freed.
 fn purged(gone: Vec<Arc<Entry>>) {
     for entry in gone {
-        note(&entry.path, "purged");
+        let path = Arc::clone(&entry.path);
+        drop(entry);
+        note(&path, "purged");
     }
 }
 
