@@ -237,7 +237,7 @@ impl EngineCapabilities {
 }
 mod engines;
 #[cfg(feature = "window-test")]
-pub use engines::test_window;
-pub use engines::window_enabled;
+pub use engines::{test_order_index, test_window};
+pub use engines::{order_index_enabled, window_enabled};
 #[cfg(test)]
 mod tests;

@@ -4,11 +4,17 @@ use std::sync::OnceLock;
 #[cfg(feature = "window-test")]
 thread_local! {
     static TEST_WINDOW: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_ORDER_INDEX: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(feature = "window-test")]
 pub fn test_window(enabled: bool) {
     TEST_WINDOW.set(Some(enabled));
+}
+
+#[cfg(feature = "window-test")]
+pub fn test_order_index(enabled: bool) {
+    TEST_ORDER_INDEX.set(Some(enabled));
 }
 
 /// Caveat: environment changes after the first request require a process restart.
@@ -20,6 +26,19 @@ pub fn window_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("DATA_PLANE_WINDOW").as_deref() == Ok("1"))
 }
+
+/// The SQLite order index serves windows only, so it also needs the window switch.
+/// Caveat: environment changes after the first request require a process restart.
+pub fn order_index_enabled() -> bool {
+    #[cfg(feature = "window-test")]
+    if let Some(enabled) = TEST_ORDER_INDEX.get() {
+        return enabled && window_enabled();
+    }
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("DATA_PLANE_ORDER_INDEX").as_deref() == Ok("1"))
+        && window_enabled()
+}
+
 impl EngineCapabilities {
     #[must_use]
     pub fn mysql() -> Self {
