@@ -306,7 +306,7 @@ impl DynamoPool {
             DataOperationKind::Update => self.run_update(&op.resource, &owner_pk, op).await,
             DataOperationKind::Delete => self.run_delete(&op.resource, &owner_pk, op).await,
             DataOperationKind::Upsert => self.run_upsert(&op.resource, &owner_pk, op).await,
-            ref kind @ (DataOperationKind::Window | DataOperationKind::Changes) => Err(crate::unsupported_window("dynamodb", kind)),
+            ref kind @ (DataOperationKind::Window | DataOperationKind::Changes | DataOperationKind::SeekIndex) => Err(crate::unsupported_window("dynamodb", kind)),
             DataOperationKind::Batch => Err(crate::nested_batch("nested batches are not allowed")),
             DataOperationKind::Aggregate => Err(DataPlaneError::NotImplemented {
                 feature: "dynamodb aggregate operation (served by the OLAP export bridge, not the engine)"
@@ -809,7 +809,7 @@ impl TxHandle for DynamoTxHandle {
                     message: "dynamodb transactions are write-only (TransactWriteItems); reads inside a tx (TransactGetItems) are a follow-up".to_string(),
                 })
             }
-            ref kind @ (DataOperationKind::Window | DataOperationKind::Changes) => Err(crate::unsupported_window("dynamodb", kind)),
+            ref kind @ (DataOperationKind::Window | DataOperationKind::Changes | DataOperationKind::SeekIndex) => Err(crate::unsupported_window("dynamodb", kind)),
             DataOperationKind::Batch => Err(crate::nested_batch("nested batches are not allowed inside a transaction")),
             DataOperationKind::Aggregate => Err(DataPlaneError::NotImplemented {
                 feature: "dynamodb aggregate (served by the OLAP export bridge)".to_string(),

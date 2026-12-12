@@ -117,7 +117,10 @@ impl EnginePool for SqlitePool {
         identity: RequestIdentity,
     ) -> DataPlaneResult<DataResult> {
         self.check_tenant(&identity)?;
-        if operation.op == DataOperationKind::Window {
+        if matches!(
+            operation.op,
+            DataOperationKind::Window | DataOperationKind::SeekIndex
+        ) {
             if !super::supported_ops().contains(&operation.op) {
                 return Err(super::window::invalid(
                     "disabled: enable DATA_PLANE_WINDOW=1 on local SQLite",

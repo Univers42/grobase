@@ -52,6 +52,21 @@ impl<'de> serde::de::Visitor<'de> for OperationVisitor {
         }
         if fields
             .iter()
+            .any(|(key, value)| key == "op" && value == "seek_index")
+        {
+            for (name, _) in &fields {
+                if !matches!(
+                    name.as_str(),
+                    "op" | "resource" | "order" | "after" | "filter" | "stride" | "budget_ms"
+                ) {
+                    return Err(serde::de::Error::custom(format!(
+                        "seek_index: unsupported field {name}; remove it"
+                    )));
+                }
+            }
+        }
+        if fields
+            .iter()
             .any(|(key, value)| key == "op" && value == "changes")
         {
             if fields.len() != 1 {
@@ -74,7 +89,10 @@ impl<'de> Deserialize<'de> for DataOperation {
             return Self::deserialize(deserializer);
         }
         let Wire { mut base, options } = deserializer.deserialize_map(OperationVisitor)?;
-        if base.op == DataOperationKind::Window {
+        if matches!(
+            base.op,
+            DataOperationKind::Window | DataOperationKind::SeekIndex
+        ) {
             if base.data.is_some() {
                 return Err(serde::de::Error::custom(
                     "window does not accept data; send order and cursors at the top level",
@@ -91,12 +109,18 @@ impl Serialize for DataOperation {
         if self.op == DataOperationKind::Changes {
             return serde_json::json!({"op":"changes"}).serialize(serializer);
         }
-        if self.op != DataOperationKind::Window {
+        if !matches!(
+            self.op,
+            DataOperationKind::Window | DataOperationKind::SeekIndex
+        ) {
             return Self::serialize(self, serializer);
         }
         let mut base = Self::serialize(self, serde_json::value::Serializer)
             .map_err(serde::ser::Error::custom)?;
         if let Some(map) = base.as_object_mut() {
+            if self.op == DataOperationKind::SeekIndex {
+                map.retain(|_, value| !value.is_null());
+            }
             if let Some(Value::Object(options)) = map.remove("data") {
                 map.extend(options);
             }

@@ -77,6 +77,8 @@ pub struct EngineCapabilities {
     pub window: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changes: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seek_index: bool,
     /// Whether the adapter implements `describe_schema` (engine-agnostic schema
     /// introspection, M22). A *route* capability like `ddl` — gated at
     /// `POST /v1/schema`, never consulted by `supports_op`. `#[serde(default)]`
@@ -148,6 +150,7 @@ impl EngineCapabilities {
             DataOperationKind::Aggregate => self.aggregate,
             DataOperationKind::Window => self.read && self.window,
             DataOperationKind::Changes => self.read && self.window && self.changes,
+            DataOperationKind::SeekIndex => self.read && self.window && self.seek_index,
         }
     }
 
@@ -161,6 +164,7 @@ impl EngineCapabilities {
             aggregate: true,
             window: false,
             changes: false,
+            seek_index: false,
             introspect: true,
             schema_ddl: true,
             stream: true,
@@ -207,6 +211,7 @@ impl EngineCapabilities {
             aggregate: true,
             window: false,
             changes: false,
+            seek_index: false,
             introspect: true,
             // The validator-based DDL surface (collMod / createCollection) IS
             // implemented — distinct from `ddl: false` below, which honestly

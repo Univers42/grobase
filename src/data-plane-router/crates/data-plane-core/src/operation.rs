@@ -29,13 +29,14 @@ pub enum DataOperationKind {
     Aggregate,
     Window,
     Changes,
+    SeekIndex,
 }
 
 impl DataOperationKind {
     /// Every operation kind, for exhaustive iteration (the capability-honesty
     /// gate, the planner, tests). One canonical list so the "all ops" array
     /// isn't hand-copied across the codebase.
-    pub const ALL: [DataOperationKind; 10] = [
+    pub const ALL: [DataOperationKind; 11] = [
         Self::List,
         Self::Get,
         Self::Insert,
@@ -46,6 +47,7 @@ impl DataOperationKind {
         Self::Aggregate,
         Self::Window,
         Self::Changes,
+        Self::SeekIndex,
     ];
 
     /// The wire name (`insert`/`update`/…) — the snake_case serde tag as a
@@ -64,6 +66,7 @@ impl DataOperationKind {
             Self::Aggregate => "aggregate",
             Self::Window => "window",
             Self::Changes => "changes",
+            Self::SeekIndex => "seek_index",
         }
     }
 }
@@ -268,7 +271,9 @@ impl DataOperation {
                 .map_err(|e| format!("batch item {idx} is not a valid operation: {e}"))?;
             if matches!(
                 sub.op,
-                DataOperationKind::Window | DataOperationKind::Changes
+                DataOperationKind::Window
+                    | DataOperationKind::Changes
+                    | DataOperationKind::SeekIndex
             ) {
                 return Err(format!(
                     "batch item {idx}: send {} as a standalone read",

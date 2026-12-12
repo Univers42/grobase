@@ -104,10 +104,10 @@ impl EnginePool for HttpPool {
                 });
                 (Method::PUT, path, operation.data.clone())
             }
-            DataOperationKind::Changes => {
+            DataOperationKind::Changes | DataOperationKind::SeekIndex => {
                 return Err(DataPlaneError::UnsupportedCapability {
                     engine: "http".into(),
-                    capability: "changes".into(),
+                    capability: operation.op.wire_name().into(),
                 })
             }
             DataOperationKind::Window | DataOperationKind::Batch | DataOperationKind::Aggregate => {

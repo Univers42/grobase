@@ -53,7 +53,7 @@ pub(crate) fn window_check(
             "Send changes outside a transaction",
         ));
     }
-    if *op != DataOperationKind::Window {
+    if !matches!(op, DataOperationKind::Window | DataOperationKind::SeekIndex) {
         return Ok(());
     }
     let reason = if !enabled {

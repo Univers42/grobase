@@ -76,6 +76,6 @@ pub(crate) fn supported_ops() -> &'static [DataOperationKind] {
     if data_plane_core::EngineCapabilities::sqlite().window {
         &DataOperationKind::ALL
     } else {
-        &DataOperationKind::ALL[..DataOperationKind::ALL.len() - 2]
+        &DataOperationKind::ALL[..DataOperationKind::ALL.len() - 3]
     }
 }

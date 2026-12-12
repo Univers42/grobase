@@ -20,7 +20,7 @@ use super::query::{
 };
 use super::*;
 use crate::dial_guard::{scope::DialScope, DialGuardMode};
-use DataOperationKind::{Changes, Window};
+use DataOperationKind::{Changes, SeekIndex, Window};
 
 /// Adapter that knows how to construct [`MysqlPool`] instances from a
 /// [`DatabaseMount`]. Held as `Arc<dyn EngineAdapter>` inside the registry.
@@ -133,7 +133,7 @@ pub(super) async fn dispatch_single(
         DataOperationKind::Delete => run_delete(q, operation, identity, read_scoped).await,
         DataOperationKind::Upsert => run_upsert(q, operation, identity, scoped).await,
         DataOperationKind::Aggregate => run_aggregate(q, operation, identity, read_scoped).await,
-        ref kind @ (Window | Changes) => Err(crate::unsupported_window("mysql", kind)),
+        ref kind @ (Window | Changes | SeekIndex) => Err(crate::unsupported_window("mysql", kind)),
         DataOperationKind::Batch => Err(crate::nested_batch("nested batches are not allowed")),
     }
 }

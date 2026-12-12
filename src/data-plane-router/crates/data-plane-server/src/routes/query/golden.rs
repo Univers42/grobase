@@ -44,7 +44,7 @@ async fn sqlite_parse_golden() {
         let error = "Failed to deserialize the JSON body into the target type: unknown variant";
         assert_eq!(
             rejection(r#"{"op":"truncate"}"#).await,
-            format!("{error} `truncate`, expected one of {kinds}, `window`, `changes` at line 1 column 17")
+            format!("{error} `truncate`, expected one of {kinds}, `window`, `changes`, `seek_index` at line 1 column 17")
         );
     } else {
         assert_eq!(

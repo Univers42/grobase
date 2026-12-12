@@ -31,6 +31,7 @@ impl EngineCapabilities {
             aggregate: true,
             window: false,
             changes: false,
+            seek_index: false,
             introspect: true,
             schema_ddl: true,
             stream: false,
@@ -82,6 +83,7 @@ impl EngineCapabilities {
             aggregate: true,
             window: window_enabled(),
             changes: window_enabled(),
+            seek_index: window_enabled(),
             introspect: true,
             schema_ddl: true,
             stream: false,
@@ -115,6 +117,7 @@ impl EngineCapabilities {
             aggregate: true,
             window: false,
             changes: false,
+            seek_index: false,
             introspect: true,
             schema_ddl: false,
             stream: false,
@@ -143,6 +146,7 @@ impl EngineCapabilities {
             aggregate: false,
             window: false,
             changes: false,
+            seek_index: false,
             introspect: false,
             schema_ddl: false,
             stream: false,
@@ -200,6 +204,7 @@ impl EngineCapabilities {
             aggregate: false, // no server-side GROUP BY/SUM — OLAP is the bridge
             window: false,
             changes: false,
+            seek_index: false,
             introspect: true, // describe_schema implemented: ListTables → per-owner Query-sample → inferred columns (pk = sort key `id`, owner_pk envelope hidden); see dynamodb.rs::describe_schema
             schema_ddl: false, // apply_schema_ddl NOT implemented in the MVP (CreateTable/DeleteTable deferred); keep the descriptor honest vs the adapter
             stream: false,     // DynamoDB Streams CDC DESIGNED but DEFERRED (MVP)
@@ -228,6 +233,7 @@ impl EngineCapabilities {
             aggregate: false,
             window: false,
             changes: false,
+            seek_index: false,
             introspect: false,
             schema_ddl: false,
             stream: false,

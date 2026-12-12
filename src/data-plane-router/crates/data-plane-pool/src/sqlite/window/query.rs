@@ -72,7 +72,10 @@ fn order_sql(table: &Table, name: &str) -> Result<String> {
     Ok(sql)
 }
 
-fn fields(table: &Table, op: &DataOperation) -> Result<Vec<Column>> {
+fn fields(table: &Table, op: &DataOperation, scanning: bool) -> Result<Vec<Column>> {
+    if scanning {
+        return Ok(Vec::new());
+    }
     match &op.fields {
         Some(fields) if !fields.is_empty() => fields
             .iter()
@@ -117,7 +120,10 @@ fn budget(options: &Value) -> Result<u32> {
 
 /// Caveat: accepted page sizes bound individual rows and cells, not
 /// the total payload on very wide tables.
-fn limits(op: &DataOperation, opts: &Value) -> Result<(u32, u32)> {
+fn limits(op: &DataOperation, opts: &Value, scanning: bool) -> Result<(u32, Option<Param>)> {
+    if scanning {
+        return Ok((0, None));
+    }
     let limit = op
         .limit
         .filter(|n| (1..=512).contains(n))
@@ -136,7 +142,7 @@ fn limits(op: &DataOperation, opts: &Value) -> Result<(u32, u32)> {
     if !opts["before"].is_null() && !opts["after"].is_null() {
         return Err(invalid("choose either before or after"));
     }
-    Ok((limit, cap))
+    Ok((limit, Some(Param::Sql(i64::from(cap).into()))))
 }
 
 pub(in crate::sqlite) fn plan(
@@ -149,17 +155,20 @@ pub(in crate::sqlite) fn plan(
         .data
         .as_ref()
         .ok_or_else(|| invalid("missing order: supply an ordered column"))?;
-    let (limit, cap) = limits(op, opts)?;
+    let scan = seek_index::Scan::parse(op, opts)?;
+    let (limit, cap) = limits(op, opts, scan.is_some())?;
     let table = Table::read(conn, &op.resource)?;
     let order = order_by(&table, opts)?;
     let (scope, count_params) = scope(&table, op, owner)?;
     let mut plan = Plan {
-        heavy: table.heavy(opts, op.filter.is_some() || owner.is_some()),
+        heavy: scan.is_some() || table.heavy(opts, op.filter.is_some() || owner.is_some()),
         sql: String::new(),
-        params: std::iter::once(Param::Sql(i64::from(cap).into()))
+        params: cap
+            .into_iter()
             .chain(count_params.iter().cloned().map(Param::Sql))
             .collect(),
-        fields: fields(&table, op)?,
+        fields: fields(&table, op, scan.is_some())?,
+        scan,
         signer: cursor::signer(key, op, &order, owner)?,
         keys: order.len(),
         limit: limit as usize,
@@ -169,13 +178,11 @@ pub(in crate::sqlite) fn plan(
         budget: budget(opts)?,
     };
     finish(&mut plan, opts, &order, (&table, &scope))?;
-    plan.params.extend(
-        [
-            i64::from(limit) + 1,
-            i64::from(op.offset.unwrap_or_default()),
-        ]
-        .map(|n| Param::Sql(n.into())),
-    );
+    if plan.scan.is_none() {
+        plan.params.push(Param::Sql((i64::from(limit) + 1).into()));
+        plan.params
+            .push(Param::Sql(i64::from(op.offset.unwrap_or_default()).into()));
+    }
     Ok(plan)
 }
 
@@ -251,24 +258,6 @@ fn seek(plan: &mut Plan, order: &Order, edge: &Value) -> Result<String> {
     Ok(suffix)
 }
 
-/// Caveat: NUMERIC affinity can already have rounded a literal on insert.
-/// Format the stored REAL in SQLite with enough digits for a round trip.
-/// Non-finite values still need the ordinary REAL tag path.
-fn projection(field: &Column) -> Result<String> {
-    let col = quote(&field.name)?;
-    let ty = field.native.to_ascii_uppercase();
-    let value = if ty.contains("NUMERIC") || ty.contains("DECIMAL") || ty.contains("MONEY") {
-        format!("CASE WHEN typeof({col})='real' AND abs({col})<1e999 THEN printf('%!.17g',{col}) WHEN typeof({col})='integer' THEN CAST({col} AS TEXT) ELSE {col} END")
-    } else {
-        col
-    };
-    let prefix = format!("coalesce(substr(CAST({value} AS BLOB),1,?1),x'')");
-    Ok(format!(
-        "CASE typeof({value}) WHEN 'text' THEN CAST({prefix} AS TEXT)
-WHEN 'blob' THEN {prefix} ELSE {value} END,octet_length({value})"
-    ))
-}
-
 /// Caveat: a text/blob key becomes four times as large after the two
 /// hex encodings. A key above 64 KiB cannot fit the 256 KiB request body.
 /// Preserve an overflow flag instead of issuing a silently truncated edge.
@@ -276,7 +265,7 @@ fn select(plan: &Plan, order: &Order, from: String) -> Result<String> {
     let mut projection = plan
         .fields
         .iter()
-        .map(projection)
+        .map(cells::projection)
         .collect::<Result<Vec<_>>>()?;
     let mut sort = Vec::new();
     for Term { sql: col, desc, .. } in order {
@@ -288,8 +277,13 @@ fn select(plan: &Plan, order: &Order, from: String) -> Result<String> {
         sort.push(format!("{col} {direction}"));
         projection.push(format!("CASE WHEN octet_length({col})>65536 THEN NULL ELSE {col} END,coalesce(octet_length({col})>65536,0)"));
     }
+    let paging = if plan.scan.is_some() {
+        ""
+    } else {
+        " LIMIT ? OFFSET ?"
+    };
     Ok(format!(
-        "SELECT {} {from} ORDER BY {} LIMIT ? OFFSET ?",
+        "SELECT {} {from} ORDER BY {}{paging}",
         projection.join(","),
         sort.join(",")
     ))

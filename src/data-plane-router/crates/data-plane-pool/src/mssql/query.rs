@@ -93,9 +93,9 @@ pub(super) fn build_plan(op: &DataOperation, owner: Option<&str>) -> DataPlaneRe
         DataOperationKind::Delete => build_delete(op, owner),
         DataOperationKind::Upsert => build_upsert(op, owner),
         DataOperationKind::Aggregate => build_aggregate(op, owner),
-        ref kind @ (DataOperationKind::Window | DataOperationKind::Changes) => {
-            Err(crate::unsupported_window("mssql", kind))
-        }
+        ref kind @ (DataOperationKind::Window
+        | DataOperationKind::Changes
+        | DataOperationKind::SeekIndex) => Err(crate::unsupported_window("mssql", kind)),
         DataOperationKind::Batch => Err(crate::nested_batch("nested batch is not allowed")),
     }
 }

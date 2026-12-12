@@ -46,6 +46,7 @@ pub fn required_capability(kind: &DataOperationKind) -> &'static str {
         DataOperationKind::Aggregate => "aggregate",
         DataOperationKind::Window => "window",
         DataOperationKind::Changes => "changes",
+        DataOperationKind::SeekIndex => "seek_index",
     }
 }
 
@@ -115,6 +116,7 @@ pub fn apply_capability_overrides(
     out.batch = narrow(out.batch, "batch");
     out.window = narrow(out.window, "window");
     out.changes = narrow(out.changes, "changes");
+    out.seek_index = narrow(out.seek_index, "seek_index");
     out.aggregate = narrow(out.aggregate, "aggregate");
     out.transactions = narrow(out.transactions, "transactions");
     out.schema_ddl = narrow(out.schema_ddl, "schema_ddl");

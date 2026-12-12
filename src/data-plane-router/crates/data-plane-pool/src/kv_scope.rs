@@ -26,6 +26,7 @@ pub(crate) fn refuse_ignored_predicates(engine: &str, op: &DataOperation) -> Dat
         DataOperationKind::Insert
         | DataOperationKind::Window
         | DataOperationKind::Changes
+        | DataOperationKind::SeekIndex
         | DataOperationKind::Batch
         | DataOperationKind::Aggregate => Ok(()),
     }

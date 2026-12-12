@@ -7,6 +7,9 @@ mod query;
 #[cfg(test)]
 mod review;
 mod schema;
+mod seek_index;
+#[cfg(test)]
+mod seek_index_tests;
 
 #[cfg(test)]
 pub(super) use cells::nonfinite;
@@ -44,6 +47,7 @@ fn db(err: rusqlite::Error) -> DataPlaneError {
 }
 
 pub(super) struct Plan {
+    scan: Option<seek_index::Scan>,
     heavy: bool,
     pub sql: String,
     pub params: Vec<Param>,
@@ -78,6 +82,11 @@ fn run_with_deadline(
 }
 
 fn read_page(tx: rusqlite::Transaction<'_>, plan: Plan, deadline: Duration) -> Result<Value> {
+    if let Some(scan) = &plan.scan {
+        let page = scan.read(&tx, &plan)?;
+        tx.commit().map_err(db)?;
+        return Ok(page);
+    }
     let mut page = timed(&tx, deadline, || cells::read(&tx, &plan))?.ok_or_else(page_timeout)??;
     if let Some(n) = count(&tx, &plan)? {
         page["count"] = json!({"n":n,"exact":true});
@@ -125,6 +134,15 @@ fn count(conn: &Connection, plan: &Plan) -> Result<Option<i64>> {
 /// Caveat: an interrupt may miss a statement before it starts or during blocking I/O.
 /// Check elapsed time too, and join before the connection can be reused.
 fn timed<T>(conn: &Connection, budget: Duration, read: impl FnOnce() -> T) -> Result<Option<T>> {
+    let (result, elapsed) = interrupt_after(conn, budget, read)?;
+    Ok((elapsed < budget).then_some(result))
+}
+
+fn interrupt_after<T>(
+    conn: &Connection,
+    budget: Duration,
+    read: impl FnOnce() -> T,
+) -> Result<(T, Duration)> {
     use std::time::Instant;
     let start = Instant::now();
     let handle = conn.get_interrupt_handle();
@@ -147,7 +165,7 @@ fn timed<T>(conn: &Connection, budget: Duration, read: impl FnOnce() -> T) -> Re
     timer.join().map_err(|_| DataPlaneError::Backend {
         message: "SQLite window timer stopped unexpectedly; retry the read".into(),
     })?;
-    Ok((elapsed < budget).then_some(result))
+    Ok((result, elapsed))
 }
 
 pub(super) type WriteGuard = Option<(String, Vec<&'static str>)>;

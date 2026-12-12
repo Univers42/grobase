@@ -89,6 +89,10 @@ fn sqlite_select_only() {
         assert!(plan.sql.starts_with("SELECT "));
         assert!(plan.count_sql.starts_with("SELECT "));
     }
+    let req = json!({"op":"seek_index","resource":"t","order":[],"stride":64,"budget_ms":10});
+    let sql = build(&conn, req).unwrap().sql;
+    assert!(sql.starts_with("SELECT ") && !sql.contains("OFFSET"));
+    assert!(conn.prepare(&sql).unwrap().readonly());
 }
 
 #[test]

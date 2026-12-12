@@ -53,7 +53,7 @@ fn api_key_scope_gate(
 ) -> Result<(), &'static str> {
     use data_plane_core::DataOperationKind::*;
     let needed = match op {
-        List | Get | Aggregate | Window | Changes => "read",
+        List | Get | Aggregate | Window | Changes | SeekIndex => "read",
         Insert | Update | Delete | Upsert | Batch => "write",
     };
     require_scope(scopes, needed)

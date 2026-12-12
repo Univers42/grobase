@@ -63,7 +63,7 @@ pub(super) async fn execute_query(
 fn mask_action_for(op: &DataOperationKind) -> &'static str {
     use DataOperationKind::*;
     match op {
-        List | Get | Window | Changes => "select",
+        List | Get | Window | Changes | SeekIndex => "select",
         Upsert | Update => "update",
         Insert => "insert",
         Delete => "delete",
@@ -239,7 +239,7 @@ fn window_error(
     let data_plane_core::DataPlaneError::InvalidRequest { message } = err else {
         return None;
     };
-    (*op == DataOperationKind::Window).then(|| {
+    matches!(op, DataOperationKind::Window | DataOperationKind::SeekIndex).then(|| {
         super::helpers::api_err(
             axum::http::StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_window",

@@ -66,7 +66,9 @@ pub(super) async fn finalize_success(
     }
     if matches!(
         ctx.audit_op,
-        data_plane_core::DataOperationKind::Window | data_plane_core::DataOperationKind::Changes
+        data_plane_core::DataOperationKind::Window
+            | data_plane_core::DataOperationKind::Changes
+            | data_plane_core::DataOperationKind::SeekIndex
     ) {
         return match result.rows.pop() {
             Some(page) => Json(page).into_response(),
@@ -272,6 +274,7 @@ fn apply_abac_mask(
             ctx.audit_op,
             data_plane_core::DataOperationKind::Window
                 | data_plane_core::DataOperationKind::Changes
+                | data_plane_core::DataOperationKind::SeekIndex
         ) {
             return Err(api_err(
                 StatusCode::FORBIDDEN,

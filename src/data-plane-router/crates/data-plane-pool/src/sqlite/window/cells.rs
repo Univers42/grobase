@@ -86,7 +86,7 @@ fn decode(row: &Row<'_>, fields: &[Column], index: usize, tags: &mut Vec<Value>)
 
 /// SQLite invalidates borrowed values on the next step. Retain just the
 /// latest raw sort tuple until we know whether the page ended early.
-fn candidate(row: &Row<'_>, plan: &Plan) -> Result<Option<Vec<Param>>> {
+pub(super) fn candidate(row: &Row<'_>, plan: &Plan) -> Result<Option<Vec<Param>>> {
     let start = plan.fields.len() * 2;
     let mut keys = Vec::with_capacity(plan.keys);
     for index in 0..plan.keys {
@@ -102,7 +102,7 @@ fn candidate(row: &Row<'_>, plan: &Plan) -> Result<Option<Vec<Param>>> {
     Ok(Some(keys))
 }
 
-fn edge(plan: &Plan, raw: Option<Vec<Param>>) -> Result<Value> {
+pub(super) fn edge(plan: &Plan, raw: Option<Vec<Param>>) -> Result<Value> {
     let raw = raw.ok_or_else(cursor::wide)?;
     let keys = raw
         .iter()
@@ -112,6 +112,24 @@ fn edge(plan: &Plan, raw: Option<Vec<Param>>) -> Result<Value> {
         })
         .collect::<Vec<_>>();
     cursor::issue(&plan.signer, &keys)
+}
+
+/// Caveat: NUMERIC affinity can already have rounded a literal on insert.
+/// Format the stored REAL in SQLite with enough digits for a round trip.
+/// Non-finite values still need the ordinary REAL tag path.
+pub(super) fn projection(field: &Column) -> Result<String> {
+    let col = quote(&field.name)?;
+    let ty = field.native.to_ascii_uppercase();
+    let value = if ty.contains("NUMERIC") || ty.contains("DECIMAL") || ty.contains("MONEY") {
+        format!("CASE WHEN typeof({col})='real' AND abs({col})<1e999 THEN printf('%!.17g',{col}) WHEN typeof({col})='integer' THEN CAST({col} AS TEXT) ELSE {col} END")
+    } else {
+        col
+    };
+    let prefix = format!("coalesce(substr(CAST({value} AS BLOB),1,?1),x'')");
+    Ok(format!(
+        "CASE typeof({value}) WHEN 'text' THEN CAST({prefix} AS TEXT)
+WHEN 'blob' THEN {prefix} ELSE {value} END,octet_length({value})"
+    ))
 }
 
 pub(super) fn read(conn: &Connection, plan: &Plan) -> Result<Value> {

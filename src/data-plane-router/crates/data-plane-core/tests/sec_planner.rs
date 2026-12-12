@@ -73,6 +73,7 @@ fn required_capability_covers_every_op_kind() {
         (Aggregate, "aggregate"),
         (Window, "window"),
         (Changes, "changes"),
+        (SeekIndex, "seek_index"),
     ];
     // Hit every variant of DataOperationKind::ALL exactly once.
     assert_eq!(expected.len(), DataOperationKind::ALL.len());
