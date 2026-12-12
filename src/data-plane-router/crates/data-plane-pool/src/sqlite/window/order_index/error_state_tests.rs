@@ -23,9 +23,14 @@ fn order_index_failed_tags_only_retried_errors() {
     let off = failed(DataPlaneError::WindowBusy, &Served::default());
     assert!(matches!(off, DataPlaneError::WindowBusy));
     let other = DataPlaneError::InvalidRequest {
-        message: "window_offset".into(),
+        message: "window_limit".into(),
     };
     assert_eq!(failed(other, &Served::state("ready")).order_index().1, None);
+    let deep = DataPlaneError::InvalidRequest {
+        message: "window: window_offset: request at most 1023 rows".into(),
+    };
+    let deep = failed(deep, &Served::state("waiting"));
+    assert_eq!(deep.order_index().1, Some("waiting"));
 }
 
 /// Every read of this file times out, so the build is the only thing that

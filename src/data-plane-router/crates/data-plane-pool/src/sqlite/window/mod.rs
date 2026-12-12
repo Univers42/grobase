@@ -67,6 +67,8 @@ pub(super) struct Plan {
     count_params: Vec<SqlValue>,
     budget: u32,
     index: Option<order_index::Spec>,
+    /// An offset past 1023 that only a ready order index may answer.
+    deep: bool,
 }
 
 #[cfg(test)]
@@ -90,7 +92,22 @@ fn run_with_deadline(
     read_page(tx, plan, deadline)
 }
 
+/// OI26: how many slow-path reads were handed an offset past 1023; it must stay 0.
+#[cfg(test)]
+static DEEP_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+fn deep_reads() -> usize {
+    DEEP_READS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 fn read_page(tx: rusqlite::Transaction<'_>, plan: Plan, deadline: Duration) -> Result<Value> {
+    #[cfg(test)]
+    if plan.scan.is_none()
+        && matches!(plan.params.last(), Some(Param::Sql(SqlValue::Integer(n))) if *n > 1023)
+    {
+        DEEP_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     if let Some(scan) = &plan.scan {
         let page = scan.read(&tx, &plan)?;
         tx.commit().map_err(db)?;
@@ -217,7 +234,8 @@ pub(super) async fn execute(
     let attempt = reader
         .interact(move |conn| {
             let tx = conn.unchecked_transaction().map_err(db)?;
-            let mut plan = plan(&tx, &op, owner.as_deref(), &key)?;
+            let caller = (owner.as_deref(), &key);
+            let mut plan = query::plan_indexed(&tx, &op, caller, lookup.is_some())?;
             let (page, served) = if plan.heavy {
                 order_index::serve(&mut plan, lookup.as_ref(), (owner.as_deref(), &key))?
             } else {
@@ -226,6 +244,11 @@ pub(super) async fn execute(
             if let Some(page) = page {
                 tx.rollback().map_err(db)?;
                 return Ok(Ok(order_index::tag(page, &served)));
+            }
+            // OI26: past this line an offset reaches SQL OFFSET, which walks every row it skips.
+            if plan.deep {
+                tx.rollback().map_err(db)?;
+                return Err(order_index::failed(query::offset_cap(), &served));
             }
             let _permits = if plan.heavy {
                 let Some(permits) = limiter::ROUTER.try_acquire(&path) else {

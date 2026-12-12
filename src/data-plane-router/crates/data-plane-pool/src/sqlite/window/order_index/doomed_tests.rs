@@ -24,7 +24,7 @@ fn state_of(err: &DataPlaneError) -> Option<&'static str> {
 
 /// Hold the next build of `path` inside its hook, and return once the slow
 /// path has timed out for it at least once; dropping the sender releases it.
-async fn hold_doomed(
+pub(super) async fn hold_doomed(
     pool: &crate::sqlite::readers::ReaderPool,
     path: &str,
     req: &Value,

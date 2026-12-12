@@ -154,6 +154,18 @@ pub(super) fn claim(key: Key, path: &Arc<str>) -> Option<Arc<Build>> {
     Some(build)
 }
 
+/// A build outside the registry, so a unit test does not hold the one
+/// building slot every other test's build needs.
+#[cfg(test)]
+pub(super) fn unclaimed(key: Key, path: &Arc<str>) -> Arc<Build> {
+    Arc::new(Build {
+        key,
+        path: Arc::clone(path),
+        wanted: Mutex::new(Instant::now()),
+        doomed: AtomicBool::new(false),
+    })
+}
+
 pub(super) fn finish(build: &Arc<Build>, result: Result<Entry, Outcome>) {
     let mut state = lock(&STATE);
     if state

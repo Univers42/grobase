@@ -22,10 +22,10 @@ async fn order_index_seek_index_whole_table_from_ready_key() {
     assert_eq!(page["anchors"].as_array().unwrap().len(), 10_000 / 64);
 }
 
-/// HT5 caps an absolute offset at 1023 rows whatever the order index holds;
-/// a deeper position goes through seek_index anchors (F1, OI7).
+/// HT5 caps an absolute offset at 1023 rows on the slow path; a ready key
+/// answers past it (OI25), here past the end of the table.
 #[tokio::test]
-async fn order_index_deep_offset_keeps_the_window_cap() {
+async fn order_index_deep_offset_past_the_cap_needs_the_vector() {
     let path = file(MIXED);
     let pool = pool(&path);
     let mut req = request(json!([["a", "asc"]]));
@@ -35,8 +35,10 @@ async fn order_index_deep_offset_keeps_the_window_cap() {
     both(&pool, &req, None).await;
     assert_eq!(registry::hits(&path), before + 1);
     req["offset"] = json!(6_000_000);
-    for indexed in [false, true] {
-        let err = window(&pool, &req, (None, indexed)).await.unwrap_err();
-        assert!(err.to_string().contains("window_offset"), "{err}");
-    }
+    let err = window(&pool, &req, (None, false)).await.unwrap_err();
+    assert!(err.to_string().contains("window_offset"), "{err}");
+    let page = window(&pool, &req, (None, true)).await.unwrap();
+    assert_eq!(page["rows"], json!([]));
+    assert_eq!(page["has_more"], false);
+    assert_eq!(page["order_index"], "ready");
 }

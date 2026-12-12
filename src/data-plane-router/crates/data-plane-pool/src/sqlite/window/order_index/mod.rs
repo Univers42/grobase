@@ -11,6 +11,10 @@ mod build_tag_tests;
 #[cfg(test)]
 mod deadline_tests;
 #[cfg(test)]
+mod deep_arms_tests;
+#[cfg(test)]
+mod deep_tests;
+#[cfg(test)]
 mod doomed_tests;
 #[cfg(test)]
 mod error_state_tests;
@@ -127,7 +131,8 @@ pub(super) fn serve(
     let key = key(lookup, &spec, caller, &plan.count_params);
     let answer = match registry::find(&key) {
         Found::Ready(entry) => hit(&entry, plan, &spec),
-        Found::Building(build) if build.is_doomed() => {
+        // A deep plan has no scan to skip; it gets the cap's 422 instead.
+        Found::Building(build) if build.is_doomed() && !plan.deep => {
             registry::note(&lookup.path, "skipped");
             return Err(failed(super::page_timeout(), &Served::state("building")));
         }
@@ -175,10 +180,11 @@ pub(super) fn tag(mut page: Value, served: &Served) -> Value {
     page
 }
 
-/// OI12 on the error side: the two errors a caller retries — a page timeout and
-/// a busy router — say what the vector is doing; every other error, and every
-/// error with the switch off, passes through unchanged. A page timeout while
-/// the key builds dooms that build's slow path (`Build::doom`).
+/// OI12 on the error side: the errors a caller retries — a page timeout, a
+/// busy router, and a deep offset the vector may answer later (OI28) — say what
+/// the vector is doing; every other error, and every error with the switch
+/// off, passes through unchanged. Only a page timeout while the key builds
+/// dooms that build's slow path (`Build::doom`): a deep offset never scanned.
 pub(super) fn failed(err: DataPlaneError, served: &Served) -> DataPlaneError {
     let retried = match &err {
         DataPlaneError::WindowBusy => true,
@@ -187,7 +193,7 @@ pub(super) fn failed(err: DataPlaneError, served: &Served) -> DataPlaneError {
             if let (true, Some(build)) = (timeout, &served.building) {
                 build.doom();
             }
-            timeout
+            timeout || message.contains("window_offset")
         }
         _ => false,
     };

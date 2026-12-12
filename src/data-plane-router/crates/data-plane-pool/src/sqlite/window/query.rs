@@ -118,9 +118,21 @@ fn budget(options: &Value) -> Result<u32> {
     }
 }
 
+/// HT5: the slow path's OFFSET walks every skipped row, so it stops at 1023.
+pub(super) fn offset_cap() -> DataPlaneError {
+    invalid("window_offset: request at most 1023 rows")
+}
+
 /// Caveat: accepted page sizes bound individual rows and cells, not
 /// the total payload on very wide tables.
-fn limits(op: &DataOperation, opts: &Value, scanning: bool) -> Result<(u32, Option<Param>)> {
+/// `deep` lets an offset past 1023 through for the order index to answer; it
+/// holds only without a cursor or a search, which the vector never serves.
+fn limits(
+    op: &DataOperation,
+    opts: &Value,
+    scanning: bool,
+    deep: bool,
+) -> Result<(u32, Option<Param>)> {
     if scanning {
         return Ok((0, None));
     }
@@ -132,8 +144,10 @@ fn limits(op: &DataOperation, opts: &Value, scanning: bool) -> Result<(u32, Opti
     if cap > 65536 {
         return Err(invalid("window_cell_cap: request at most 65536 bytes"));
     }
-    if op.offset.unwrap_or_default() > 1023 {
-        return Err(invalid("window_offset: request at most 1023 rows"));
+    let cursorless = opts["before"].is_null() && opts["after"].is_null();
+    let searching = op.search.is_some() || op.vector.is_some();
+    if op.offset.unwrap_or_default() > 1023 && !(deep && cursorless && !searching) {
+        return Err(offset_cap());
     }
     if op.search.is_some() || op.vector.is_some() {
         return Err(invalid("unsupported search: use a list filter"));
@@ -145,18 +159,42 @@ fn limits(op: &DataOperation, opts: &Value, scanning: bool) -> Result<(u32, Opti
     Ok((limit, Some(Param::Sql(i64::from(cap).into()))))
 }
 
+/// The slow path's plan: an offset past 1023 is the cap's 422.
 pub(in crate::sqlite) fn plan(
     conn: &Connection,
     op: &DataOperation,
     owner: Option<&str>,
     key: &[u8; 32],
 ) -> Result<Plan> {
+    assemble(conn, op, (owner, key), false)
+}
+
+/// OI25: with the order index on, a deep offset plans as `deep` so the vector
+/// can answer it; whatever else goes wrong with that request is still the
+/// cap's 422 (OI28), and the caller refuses a deep plan the vector did not serve.
+pub(super) fn plan_indexed(
+    conn: &Connection,
+    op: &DataOperation,
+    caller: (Option<&str>, &[u8; 32]),
+    indexed: bool,
+) -> Result<Plan> {
+    let deep = indexed && op.offset.unwrap_or_default() > 1023;
+    assemble(conn, op, caller, deep).map_err(|err| if deep { offset_cap() } else { err })
+}
+
+fn assemble(
+    conn: &Connection,
+    op: &DataOperation,
+    (owner, key): (Option<&str>, &[u8; 32]),
+    deep: bool,
+) -> Result<Plan> {
     let opts = op
         .data
         .as_ref()
         .ok_or_else(|| invalid("missing order: supply an ordered column"))?;
     let scan = seek_index::Scan::parse(op, opts)?;
-    let (limit, cap) = limits(op, opts, scan.is_some())?;
+    let (limit, cap) = limits(op, opts, scan.is_some(), deep)?;
+    let deep = deep && scan.is_none();
     let table = Table::read(conn, &op.resource)?;
     let order = order_by(&table, opts)?;
     let (scope, count_params) = scope(&table, op, owner)?;
@@ -177,6 +215,7 @@ pub(in crate::sqlite) fn plan(
         count_params,
         budget: budget(opts)?,
         index: None,
+        deep,
     };
     finish(&mut plan, opts, &order, (&table, &scope))?;
     if plan.scan.is_none() {
