@@ -19,6 +19,7 @@ pub(super) use cells::nonfinite;
 use cursor::{Param, Signer};
 use data_plane_core::{DataOperation, DataPlaneError, DataPlaneResult as Result};
 pub(super) use guard::{guard_write, write_guard, WriteGuard};
+pub(super) use order_index::purge;
 pub(super) use query::plan;
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use schema::{quote, Column, Table};

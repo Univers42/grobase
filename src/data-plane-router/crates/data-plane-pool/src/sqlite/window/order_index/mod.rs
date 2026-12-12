@@ -24,6 +24,7 @@ mod tests;
 
 use super::super::readers::{Lease, Reader};
 use super::{limiter, Plan};
+pub(in crate::sqlite) use registry::purge;
 use registry::{Found, Key};
 use rusqlite::types::Value as SqlValue;
 use serde_json::Value;

@@ -69,9 +69,27 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Entries leave the list under the lock but are freed by the caller after
+/// it: freeing one closes a connection and returns up to 256 MiB, and every
+/// window of every mount waits on this lock.
+fn take(ready: &mut Vec<Arc<Entry>>, gone: impl Fn(&Entry) -> bool) -> Vec<Arc<Entry>> {
+    let (out, kept) = std::mem::take(ready)
+        .into_iter()
+        .partition(|entry| gone(entry));
+    *ready = kept;
+    out
+}
+
 pub(super) fn find(key: &Key) -> Found {
     let mut state = lock(&STATE);
-    state.ready.retain(|entry| !entry.lease.is_closed());
+    let closed = take(&mut state.ready, |entry| entry.lease.is_closed());
+    let found = locate(&mut state, key);
+    drop(state);
+    drop(closed);
+    found
+}
+
+fn locate(state: &mut State, key: &Key) -> Found {
     state.refused.retain(|(_, at)| at.elapsed() < REFUSED_TTL);
     if let Some(build) = state.building.as_ref().filter(|build| build.key == *key) {
         *lock(&build.wanted) = Instant::now();
@@ -92,7 +110,7 @@ pub(super) fn find(key: &Key) -> Found {
 
 pub(super) fn claim(key: Key, path: &Arc<str>) -> Option<Arc<Build>> {
     let mut state = lock(&STATE);
-    if state.building.is_some() {
+    if state.building.is_some() || state.ready.iter().any(|entry| entry.key == key) {
         return None;
     }
     let build = Arc::new(Build {
@@ -113,33 +131,59 @@ pub(super) fn finish(build: &Arc<Build>, result: Result<Entry, Outcome>) {
     {
         state.building = None;
     }
-    let what = match result {
+    let (what, freed) = record(&mut state, build.key, result);
+    drop(state);
+    drop(freed);
+    note(&build.path, what);
+}
+
+/// A build that finishes after its mount closed is freed, not kept: `purge`
+/// already ran, so nothing else would free it before the next `find`.
+fn record(
+    state: &mut State,
+    key: Key,
+    result: Result<Entry, Outcome>,
+) -> (&'static str, Option<Arc<Entry>>) {
+    match result {
+        Ok(entry) if entry.lease.is_closed() => ("cancelled", Some(Arc::new(entry))),
         Ok(entry) => {
-            if state.ready.len() >= READY_MAX {
-                state.ready.remove(0);
-            }
+            let full = state.ready.len() >= READY_MAX;
+            let evicted = full.then(|| state.ready.remove(0));
             state.ready.push(Arc::new(entry));
-            "ready"
+            ("ready", evicted)
         }
         Err(Outcome::Refused) => {
             if state.refused.len() >= REFUSED_MAX {
                 state.refused.remove(0);
             }
-            state.refused.push((build.key, Instant::now()));
-            "refused"
+            state.refused.push((key, Instant::now()));
+            ("refused", None)
         }
-        Err(Outcome::Discarded) => "discarded",
-        Err(Outcome::Cancelled) => "cancelled",
-    };
-    note(&build.path, what);
+        Err(Outcome::Discarded) => ("discarded", None),
+        Err(Outcome::Cancelled) => ("cancelled", None),
+    }
 }
 
 /// OI2/OI3/OI5: a vector that failed a check is gone; the next miss rebuilds it.
 pub(super) fn drop_entry(entry: &Arc<Entry>) {
-    lock(&STATE)
-        .ready
-        .retain(|ready| !Arc::ptr_eq(ready, entry));
+    let mut state = lock(&STATE);
+    let gone = take(&mut state.ready, |ready| std::ptr::eq(ready, &**entry));
+    drop(state);
+    drop(gone);
     note(&entry.path, "dropped");
+}
+
+/// Unmount: the mount's vectors and their connections go now, not on the
+/// next `find`. Only closed leases match, so a remount of the same file keeps its own.
+pub(in crate::sqlite) fn purge(path: &str) {
+    let mut state = lock(&STATE);
+    let gone = take(&mut state.ready, |entry| {
+        &*entry.path == path && entry.lease.is_closed()
+    });
+    drop(state);
+    for entry in gone {
+        note(&entry.path, "purged");
+    }
 }
 
 /// OI9: free the least recently used vector. False when none is left.
@@ -161,13 +205,13 @@ pub(super) fn note(path: &str, what: &'static str) {
 }
 
 #[cfg(test)]
-pub(super) use test_log::{count, hits, on_build, outcomes, run_hook, want};
+pub(super) use test_log::{count, held, hits, on_build, outcomes, run_hook, want};
 
 #[cfg(test)]
 mod test_log {
-    use super::{lock, STATE};
+    use super::{lock, Entry, STATE};
     use std::collections::BTreeMap;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex, Weak};
 
     type Hook = Box<dyn FnOnce() + Send>;
     pub(super) static LOG: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
@@ -183,6 +227,17 @@ mod test_log {
 
     pub(in super::super) fn hits(path: &str) -> usize {
         outcomes(path).iter().filter(|what| **what == "hit").count()
+    }
+
+    /// Weak handles: a test holding one does not keep the vector alive.
+    pub(in super::super) fn held(path: &str) -> Vec<Weak<Entry>> {
+        let state = lock(&STATE);
+        state
+            .ready
+            .iter()
+            .filter(|e| &*e.path == path)
+            .map(Arc::downgrade)
+            .collect()
     }
 
     pub(in super::super) fn count(path: &str) -> usize {

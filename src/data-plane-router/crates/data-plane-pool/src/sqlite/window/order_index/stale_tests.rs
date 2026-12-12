@@ -72,3 +72,26 @@ async fn order_index_unmount_cancels_build() {
         ROUTER.acquire(&path).await.unwrap(),
     );
 }
+
+/// Unmounting a ready vector frees it at once: its bytes and its connection.
+#[tokio::test]
+async fn order_index_unmount_frees_vector() {
+    let path = file(MIXED);
+    let pool = pool(&path);
+    settle(&pool, &path, &request(json!([["a", "asc"]])), None).await;
+    let held = registry::held(&path);
+    assert_eq!(held.len(), 1);
+    pool.close();
+    assert!(held[0].upgrade().is_none(), "vector still charged");
+    assert_eq!(handles(&path), 0, "connection still open");
+    assert!(registry::outcomes(&path).contains(&"purged"));
+}
+
+/// Open fds on the file or its -wal/-shm/-journal companions.
+fn handles(path: &str) -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .flatten()
+        .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.starts_with(path)))
+        .count()
+}
