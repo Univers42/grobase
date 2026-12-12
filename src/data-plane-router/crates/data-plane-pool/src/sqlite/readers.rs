@@ -26,15 +26,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use data_plane_core::{DataPlaneError, DataPlaneResult};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::harden::{harden, tune};
+use super::journal;
 
 const MAX_READERS: usize = 16;
 
 struct Inner {
     path: Arc<str>,
+    flags: OpenFlags,
     free: Mutex<Vec<Connection>>,
     permits: Arc<Semaphore>,
     created: AtomicUsize,
@@ -57,10 +59,11 @@ pub(super) struct Reader {
 }
 
 impl ReaderPool {
-    pub(super) fn open(path: &str) -> Self {
+    pub(super) fn open(path: &str, flags: OpenFlags) -> Self {
         Self {
             inner: Arc::new(Inner {
                 path: Arc::from(path),
+                flags,
                 free: Mutex::new(Vec::new()),
                 permits: Arc::new(Semaphore::new(MAX_READERS)),
                 created: AtomicUsize::new(0),
@@ -80,6 +83,9 @@ impl ReaderPool {
             .acquire_owned()
             .await
             .map_err(|_| closed())?;
+        if journal::preserved(self.inner.flags) {
+            journal::check(&self.inner.path, false).map_err(|err| journal::access_error(&err))?;
+        }
         let recycled = self
             .inner
             .free
@@ -89,7 +95,7 @@ impl ReaderPool {
         let fresh = recycled.is_none();
         let conn = match recycled {
             Some(conn) => conn,
-            None => open_fresh(&self.inner.path).await?,
+            None => open_fresh(&self.inner.path, self.inner.flags).await?,
         };
         if fresh {
             self.inner.created.fetch_add(1, Ordering::Relaxed);
@@ -166,17 +172,32 @@ where
     Ok(f(conn))
 }
 
-async fn open_fresh(path: &Arc<str>) -> DataPlaneResult<Connection> {
+async fn open_fresh(path: &Arc<str>, mut flags: OpenFlags) -> DataPlaneResult<Connection> {
     let path = Arc::clone(path);
+    let preserve = journal::preserved(flags);
     let opened = tokio::task::spawn_blocking(move || {
-        let mut conn = Connection::open(path.as_ref())?;
-        tune(&conn)?;
+        let mut conn = if preserve {
+            flags.remove(OpenFlags::SQLITE_OPEN_READ_WRITE);
+            Connection::open_with_flags(path.as_ref(), flags | OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        } else {
+            Connection::open(path.as_ref())?
+        };
+        tune(&conn, preserve)?;
+        if preserve {
+            conn.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
+        }
         harden(&mut conn)?;
         Ok(conn)
     })
     .await
     .map_err(|e| backend(e.to_string()))?;
-    opened.map_err(|e: rusqlite::Error| backend(e.to_string()))
+    opened.map_err(|e: rusqlite::Error| {
+        if preserve {
+            journal::failure("read", &e)
+        } else {
+            backend(e.to_string())
+        }
+    })
 }
 
 fn backend(detail: String) -> DataPlaneError {

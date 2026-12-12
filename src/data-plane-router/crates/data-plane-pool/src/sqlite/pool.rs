@@ -94,8 +94,11 @@ impl SqlitePool {
     }
 
     async fn checkout(&self) -> DataPlaneResult<Reader> {
-        self.pool.get().await.map_err(|e| DataPlaneError::Backend {
-            message: format!("sqlite checkout failed: {e}"),
+        self.pool.get().await.map_err(|e| match e {
+            DataPlaneError::Backend { .. } => DataPlaneError::Backend {
+                message: format!("sqlite checkout failed: {e}"),
+            },
+            other => other,
         })
     }
 }

@@ -54,15 +54,12 @@ const GUARDED_PRAGMAS: &[&str] = &[
 const SERVER_FILES: &[&str] = &["nano_meta.db", "pb_meta.db", "pb_logs.db"];
 const SIDECARS: &[&str] = &["", "-wal", "-shm", "-journal"];
 
-/// The adapter's own pragmas. They run BEFORE [`harden`], whose authorizer
-/// would refuse the `journal_mode` write. On an existing WAL file the
-/// `journal_mode` write is a no-op; [`super::writer::enable_wal`] makes it so.
-pub(super) fn tune(conn: &Connection) -> rusqlite::Result<()> {
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    // The standard WAL pairing (and what PocketBase ships): NORMAL skips the
-    // per-commit fsync that FULL forces — the database can never corrupt, at
-    // worst the last commits roll back on an OS crash. Default FULL made every
-    // insert pay a ~10 ms fsync, 2-3x slower than PocketBase on the same disk.
+/// Preserved files must never negotiate a journal mode, even on a fresh checkout.
+/// Caveat: SQLite's timeout bounds lock waits individually and can return early on deadlock.
+pub(super) fn tune(conn: &Connection, preserve: bool) -> rusqlite::Result<()> {
+    if !preserve {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
     conn.pragma_update(None, "foreign_keys", "ON")
@@ -155,7 +152,7 @@ mod tests {
 
     fn open(dir: &std::path::Path, setup: fn(&mut Connection)) -> Connection {
         let mut conn = Connection::open(dir.join("mount.db")).unwrap();
-        tune(&conn).unwrap();
+        tune(&conn, false).unwrap();
         setup(&mut conn);
         conn
     }

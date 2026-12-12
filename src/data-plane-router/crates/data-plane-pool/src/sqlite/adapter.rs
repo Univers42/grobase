@@ -25,14 +25,16 @@ use std::sync::Arc;
 use crate::resolver::MountResolver;
 
 use super::harden::refuse_unsafe_path;
+use super::journal::enable_wal;
 use super::pool::SqlitePool;
 use super::readers::ReaderPool;
 use super::root::{sqlite_path, SqliteRoot};
-use super::writer::{enable_wal, writer_loop};
+use super::writer::writer_loop;
 
 pub struct SqliteEngineAdapter {
     resolver: Arc<dyn MountResolver>,
     root: SqliteRoot,
+    preserve_journal: bool,
 }
 
 impl SqliteEngineAdapter {
@@ -41,6 +43,8 @@ impl SqliteEngineAdapter {
         Self {
             resolver,
             root: SqliteRoot::from_env(),
+            preserve_journal: std::env::var("DATA_PLANE_SQLITE_PRESERVE_JOURNAL").as_deref()
+                == Ok("1"),
         }
     }
 }
@@ -64,15 +68,13 @@ impl EngineAdapter for SqliteEngineAdapter {
         let path = sqlite_path(&dsn);
         refuse_unsafe_path(&path)?;
         self.root.confine(&path, &mount.tenant_id)?;
-        let writer_flags = self.root.writer_flags();
-        enable_wal(&path, writer_flags).await?;
-        let pool = reader_pool(&path)?;
-
-        // Dedicated writer thread (single-writer + GROUP COMMIT): one OS
-        // thread owns one connection and drains queued writes in batches of
-        // up to GROUP_MAX per transaction — one commit (and one checkpoint
-        // share) amortized across the whole group. Reads stay on the pool
-        // (WAL = N parallel readers).
+        let mut writer_flags = self.root.writer_flags();
+        if self.preserve_journal && super::journal::existing(&path)? {
+            writer_flags.remove(rusqlite::OpenFlags::SQLITE_OPEN_CREATE);
+        } else {
+            enable_wal(&path, writer_flags).await?;
+        }
+        let pool = ReaderPool::open(&path, writer_flags);
         let (writer, jobs) = tokio::sync::mpsc::unbounded_channel();
         let writer_path = path.clone();
         std::thread::Builder::new()
@@ -97,14 +99,10 @@ impl EngineAdapter for SqliteEngineAdapter {
     }
 }
 
-/// Every checkout is tuned and hardened at open, including the second reader.
-fn reader_pool(path: &str) -> DataPlaneResult<ReaderPool> {
-    Ok(ReaderPool::open(path))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod journal_tests;
 
     use crate::resolver::EnvMountResolver;
     use data_plane_core::{
@@ -166,7 +164,10 @@ mod tests {
     #[tokio::test]
     async fn a_second_reader_connection_is_tuned_and_hardened_too() {
         let dir = scratch("readers");
-        let pool = reader_pool(dir.join("m.db").to_str().unwrap()).unwrap();
+        let pool = ReaderPool::open(
+            dir.join("m.db").to_str().unwrap(),
+            rusqlite::OpenFlags::default(),
+        );
         let first = pool.get().await.unwrap();
         let second = pool.get().await.unwrap();
         for conn in [&first, &second] {
@@ -225,15 +226,25 @@ mod tests {
     #[tokio::test]
     async fn a_fresh_file_survives_its_first_read_and_write_racing() {
         let dir = scratch("race");
-        for i in 0..20 {
+        for i in 0..60 {
             let dsn = format!("sqlite://{}/m{i}.db", dir.display());
-            let pool = adapter().open_pool(mount(&dsn)).await.unwrap();
+            let mut engine = adapter();
+            engine.preserve_journal = i >= 20;
+            if i >= 40 {
+                std::fs::File::create(dir.join(format!("m{i}.db"))).unwrap();
+            }
+            let pool = engine.open_pool(mount(&dsn)).await.unwrap();
             let (read, write) = tokio::join!(
                 pool.execute_raw(raw("SELECT 1", true), identity()),
                 pool.execute_raw(raw("CREATE TABLE t (id INTEGER)", false), identity()),
             );
             read.unwrap();
             write.unwrap();
+            let conn = rusqlite::Connection::open(dir.join(format!("m{i}.db"))).unwrap();
+            let mode: String = conn
+                .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(mode, "wal");
         }
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -28,6 +28,7 @@ use rusqlite::{Connection, OpenFlags};
 use super::error::classify_sqlite_ddl_error;
 use super::exec::{exec_write, query_rows, run_plan};
 use super::harden::{harden, tune};
+use super::journal;
 use super::query::SqlPlan;
 
 /// Upper bound on jobs coalesced into one transaction. Big enough to amortize
@@ -72,61 +73,37 @@ enum Deferred {
 }
 
 impl Deferred {
-    /// Send the buffered outcome; `commit_ok=false` downgrades a success to a
-    /// backend error (the group's COMMIT failed → nothing persisted).
-    fn send(self, commit_ok: bool) {
-        fn gate<T>(commit_ok: bool, r: DataPlaneResult<T>) -> DataPlaneResult<T> {
-            match (commit_ok, r) {
-                (false, Ok(_)) => Err(DataPlaneError::Backend {
+    fn send(self, commit: Option<&rusqlite::Error>, preserve: bool) {
+        fn gate<T>(
+            commit: Option<&rusqlite::Error>,
+            preserve: bool,
+            result: DataPlaneResult<T>,
+        ) -> DataPlaneResult<T> {
+            match (commit, result) {
+                (Some(err), Ok(_)) if preserve => Err(journal::failure("commit", err)),
+                (Some(_), Ok(_)) => Err(DataPlaneError::Backend {
                     message: "sqlite group commit failed".into(),
                 }),
-                (_, r) => r,
+                (_, result) => result,
             }
         }
         match self {
             Self::Data(tx, r) => {
-                let _ = tx.send(gate(commit_ok, r));
+                let _ = tx.send(gate(commit, preserve, r));
             }
             Self::Batch(tx, r) => {
-                let _ = tx.send(gate(commit_ok, r));
+                let _ = tx.send(gate(commit, preserve, r));
             }
         }
     }
 }
 
-/// Switches a file to WAL once, before the writer thread and the first reader
-/// exist. Left to them, both switch a fresh file at the same moment and SQLite
-/// fails the loser with "database is locked" without calling the busy handler
-/// (its read transaction is already open): 7/40 sqlite test runs, and a writer
-/// that then fails every job until the pool is evicted. WAL persists in the
-/// file, so their own `journal_mode=WAL` is a read-only no-op afterwards.
-///
-/// Caveat: two pools opened at once on one file still race here; that fails
-/// the open, which the caller can retry, never the writer.
-pub(super) async fn enable_wal(path: &str, flags: OpenFlags) -> DataPlaneResult<()> {
-    if path == ":memory:" {
-        return Ok(());
-    }
-    let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
-        Connection::open_with_flags(&path, flags)?.pragma_update(None, "journal_mode", "WAL")
-    })
-    .await
-    .map_err(|e| e.to_string())
-    .and_then(|r| r.map_err(|e| e.to_string()))
-    .map_err(|e| DataPlaneError::Backend {
-        message: format!("sqlite wal setup failed: {e}"),
-    })
-}
-
-/// `flags` is `OpenFlags::default()` (what `Connection::open` passes) unless a
-/// sqlite root is set, which adds `SQLITE_OPEN_NOFOLLOW`.
 pub(super) fn open_writer_conn(
     path: &str,
     flags: OpenFlags,
 ) -> Result<Connection, rusqlite::Error> {
     let mut conn = Connection::open_with_flags(path, flags)?;
-    tune(&conn)?;
+    tune(&conn, journal::preserved(flags))?;
     harden(&mut conn)?;
     Ok(conn)
 }
@@ -136,72 +113,72 @@ pub(super) fn writer_loop(
     flags: OpenFlags,
     mut jobs: tokio::sync::mpsc::UnboundedReceiver<WriteJob>,
 ) {
-    let conn = match open_writer_conn(path, flags) {
-        Ok(c) => c,
-        Err(e) => {
-            // Fail every job with the open error; senders see Backend.
-            let msg = format!("sqlite writer connection failed: {e}");
-            while let Some(job) = jobs.blocking_recv() {
-                let err = || DataPlaneError::Backend {
-                    message: msg.clone(),
-                };
-                match job {
-                    WriteJob::Plan(_, tx)
-                    | WriteJob::Raw { reply: tx, .. }
-                    | WriteJob::Ddl(_, tx) => {
-                        let _ = tx.send(Err(err()));
-                    }
-                    WriteJob::Batch(_, tx) => {
-                        let _ = tx.send(Err(err()));
-                    }
-                }
-            }
-            return;
-        }
-    };
-
-    // Exits when every sender is dropped (the pool was closed/evicted).
+    let preserve = journal::preserved(flags);
+    let mut opened = (!preserve).then(|| open_writer_conn(path, flags));
     while let Some(first) = jobs.blocking_recv() {
         let mut group = vec![first];
         while group.len() < GROUP_MAX {
-            match jobs.try_recv() {
-                Ok(job) => group.push(job),
-                Err(_) => break,
+            let Ok(job) = jobs.try_recv() else { break };
+            group.push(job);
+        }
+        if preserve {
+            if let Err(err) = journal::check(path, true) {
+                reject_group(group, || journal::access_error(&err));
+                continue;
             }
         }
-
-        if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
-            let msg = format!("sqlite begin failed: {e}");
-            for job in group {
-                let err = || DataPlaneError::Backend {
-                    message: msg.clone(),
-                };
-                match job {
-                    WriteJob::Plan(_, tx)
-                    | WriteJob::Raw { reply: tx, .. }
-                    | WriteJob::Ddl(_, tx) => {
-                        let _ = tx.send(Err(err()));
-                    }
-                    WriteJob::Batch(_, tx) => {
-                        let _ = tx.send(Err(err()));
-                    }
+        match opened.get_or_insert_with(|| open_writer_conn(path, flags)) {
+            Ok(conn) => run_group(conn, group, preserve),
+            Err(err) => {
+                reject_group(group, || failed("writer connection", err, preserve));
+                if preserve {
+                    opened = None;
                 }
             }
-            continue;
         }
+    }
+}
 
-        let mut deferred: Vec<Deferred> = Vec::with_capacity(group.len());
-        for (i, job) in group.into_iter().enumerate() {
-            deferred.push(process_in_savepoint(&conn, i, job));
+fn failed(stage: &str, err: &rusqlite::Error, preserve: bool) -> DataPlaneError {
+    if preserve {
+        journal::failure(stage, err)
+    } else {
+        DataPlaneError::Backend {
+            message: format!("sqlite {stage} failed: {err}"),
         }
-        let commit_ok = conn.execute_batch("COMMIT").is_ok();
-        if !commit_ok {
-            // Roll anything half-open back so the connection is reusable.
-            let _ = conn.execute_batch("ROLLBACK");
+    }
+}
+
+fn reject_group(group: Vec<WriteJob>, error: impl Fn() -> DataPlaneError) {
+    for job in group {
+        match job {
+            WriteJob::Plan(_, tx) | WriteJob::Raw { reply: tx, .. } | WriteJob::Ddl(_, tx) => {
+                let _ = tx.send(Err(error()));
+            }
+            WriteJob::Batch(_, tx) => {
+                let _ = tx.send(Err(error()));
+            }
         }
-        for d in deferred {
-            d.send(commit_ok);
+    }
+}
+
+fn run_group(conn: &Connection, group: Vec<WriteJob>, preserve: bool) {
+    if let Err(err) = conn.execute_batch("BEGIN IMMEDIATE") {
+        reject_group(group, || failed("begin", &err, preserve));
+        return;
+    }
+    let mut deferred = Vec::with_capacity(group.len());
+    for (idx, job) in group.into_iter().enumerate() {
+        deferred.push(process_in_savepoint(conn, idx, job));
+    }
+    let commit = conn.execute_batch("COMMIT").err();
+    if commit.is_some() && !conn.is_autocommit() {
+        if let Err(err) = conn.execute_batch("ROLLBACK") {
+            tracing::error!("sqlite rollback failed: {err}; reopen the writer");
         }
+    }
+    for outcome in deferred {
+        outcome.send(commit.as_ref(), preserve);
     }
 }
 
@@ -288,3 +265,6 @@ fn run_batch_in_savepoint(
         items,
     })
 }
+
+#[cfg(test)]
+mod tests;

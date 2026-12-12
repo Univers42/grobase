@@ -14,7 +14,9 @@
 //!
 //! Embedded, file-per-mount engine on `rusqlite` (sync). Each read checkout
 //! runs its closure on a blocking thread so the async runtime is never
-//! stalled. WAL is enabled at pool open
+//! stalled. DATA_PLANE_SQLITE_PRESERVE_JOURNAL=1 keeps non-empty files in
+//! their existing mode with read-only readers and a lazy write connection.
+//! Otherwise WAL is enabled at pool open
 //! (1 writer + N concurrent readers) and `busy_timeout` smooths writer
 //! contention. The DSN is a file path (`sqlite:///var/lib/mini-baas/<ref>.db`),
 //! so a `db_per_tenant` mount is a distinct file; `shared_rls` mounts owner-scope
@@ -43,6 +45,7 @@ mod convert;
 mod error;
 mod exec;
 mod harden;
+mod journal;
 mod pool;
 mod query;
 mod readers;
