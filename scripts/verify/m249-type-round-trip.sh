@@ -50,7 +50,7 @@ pass "binary renders as \\x hex on pg/mysql/sqlite/mssql; PG binds strings into 
 step "static: each normalizer emits the G7 variants"
 need "${POOL}/postgres/ddl.rs" '"int8" => NormalizedType::Bigint' "pg int8 is not Bigint"
 need "${POOL}/mysql/schema.rs" '"bigint" => NormalizedType::Bigint' "mysql bigint is not Bigint"
-need "${POOL}/sqlite/exec.rs" 'fn normalize_sqlite_type_reads_declared_affinity' "sqlite normalizer test missing"
+need "${POOL}/sqlite/exec/tests.rs" 'fn normalize_sqlite_type_reads_declared_affinity' "sqlite normalizer test missing"
 need "${POOL}/mssql/convert.rs" 'NormalizedType::Bigint' "mssql has no Bigint arm"
 need "${POOL}/mongo/convert.rs" '"binData" => NormalizedType::Binary' "mongo binData is not Binary"
 pass "pg · mysql · sqlite · mssql · mongo"
