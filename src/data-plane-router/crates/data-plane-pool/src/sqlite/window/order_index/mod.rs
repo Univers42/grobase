@@ -18,6 +18,8 @@ mod fallback_tests;
 mod harness;
 #[cfg(test)]
 mod own_write_tests;
+#[cfg(test)]
+mod reach_tests;
 mod registry;
 mod rowids;
 mod slice;
