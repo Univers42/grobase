@@ -19,17 +19,17 @@
 //! group. Replies are sent only AFTER the group commits: an acked write is a
 //! committed write.
 
-use data_plane_core::{
-    BatchItemOutcome, BatchItemStatus, BatchSummary, DataPlaneError, DataPlaneResult, DataResult,
-};
+use data_plane_core::{BatchSummary, DataPlaneError, DataPlaneResult, DataResult};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags};
 
-use super::error::classify_sqlite_ddl_error;
-use super::exec::{exec_write, query_rows, run_plan};
+use super::exec::{exec_write, run_plan};
 use super::harden::{harden, tune};
 use super::journal;
 use super::query::SqlPlan;
+
+mod batch;
+use batch::run_batch_in_savepoint;
 
 /// Upper bound on jobs coalesced into one transaction. Big enough to amortize
 /// the commit under load, small enough to bound reply latency for the first
@@ -114,6 +114,7 @@ pub(super) fn writer_loop(
     mut jobs: tokio::sync::mpsc::UnboundedReceiver<WriteJob>,
 ) {
     let preserve = journal::preserved(flags);
+    let mut identity = None;
     let mut opened = (!preserve).then(|| open_writer_conn(path, flags));
     while let Some(first) = jobs.blocking_recv() {
         let mut group = vec![first];
@@ -121,20 +122,26 @@ pub(super) fn writer_loop(
             let Ok(job) = jobs.try_recv() else { break };
             group.push(job);
         }
-        if preserve {
-            if let Err(err) = journal::check(path, true) {
+        let current = match preserve.then(|| journal::check(path, true)).transpose() {
+            Ok(current) => current,
+            Err(err) => {
                 reject_group(group, || journal::access_error(&err));
                 continue;
             }
+        };
+        if identity != current {
+            opened = None;
+            identity = current;
         }
-        match opened.get_or_insert_with(|| open_writer_conn(path, flags)) {
+        let reopen = match opened.get_or_insert_with(|| open_writer_conn(path, flags)) {
             Ok(conn) => run_group(conn, group, preserve),
             Err(err) => {
                 reject_group(group, || failed("writer connection", err, preserve));
-                if preserve {
-                    opened = None;
-                }
+                preserve
             }
+        };
+        if reopen {
+            opened = None;
         }
     }
 }
@@ -162,31 +169,46 @@ fn reject_group(group: Vec<WriteJob>, error: impl Fn() -> DataPlaneError) {
     }
 }
 
-fn run_group(conn: &Connection, group: Vec<WriteJob>, preserve: bool) {
+fn run_group(conn: &Connection, group: Vec<WriteJob>, preserve: bool) -> bool {
+    let mut errors = journal::GroupErrors {
+        preserve,
+        reopen: false,
+    };
     if let Err(err) = conn.execute_batch("BEGIN IMMEDIATE") {
         reject_group(group, || failed("begin", &err, preserve));
-        return;
+        return errors.record(&err);
     }
     let mut deferred = Vec::with_capacity(group.len());
     for (idx, job) in group.into_iter().enumerate() {
-        deferred.push(process_in_savepoint(conn, idx, job));
+        deferred.push(process_in_savepoint(conn, idx, job, &mut errors));
     }
     let commit = conn.execute_batch("COMMIT").err();
+    if let Some(err) = &commit {
+        errors.record(err);
+    }
     if commit.is_some() && !conn.is_autocommit() {
         if let Err(err) = conn.execute_batch("ROLLBACK") {
+            errors.record(&err);
             tracing::error!("sqlite rollback failed: {err}; reopen the writer");
         }
     }
     for outcome in deferred {
         outcome.send(commit.as_ref(), preserve);
     }
+    errors.reopen
 }
 
 /// Run one job inside its own savepoint: a failing job rolls back ONLY itself;
 /// the surrounding group transaction (and its siblings) proceed.
-fn process_in_savepoint(conn: &Connection, idx: usize, job: WriteJob) -> Deferred {
+fn process_in_savepoint(
+    conn: &Connection,
+    idx: usize,
+    job: WriteJob,
+    errors: &mut journal::GroupErrors,
+) -> Deferred {
     let sp = format!("g{idx}");
     if let Err(e) = conn.execute_batch(&format!("SAVEPOINT {sp}")) {
+        errors.record(&e);
         let err = DataPlaneError::Backend {
             message: format!("sqlite savepoint: {e}"),
         };
@@ -197,15 +219,36 @@ fn process_in_savepoint(conn: &Connection, idx: usize, job: WriteJob) -> Deferre
             WriteJob::Batch(_, tx) => Deferred::Batch(tx, Err(err)),
         };
     }
-    let (outcome, failed): (Deferred, bool) = match job {
+    let (outcome, failed) = execute_job(conn, job, errors);
+    if failed {
+        finish_savepoint(conn, &format!("ROLLBACK TO {sp}"), errors);
+    }
+    finish_savepoint(conn, &format!("RELEASE {sp}"), errors);
+    outcome
+}
+
+fn finish_savepoint(conn: &Connection, sql: &str, errors: &mut journal::GroupErrors) {
+    if let Err(err) = conn.execute_batch(sql) {
+        errors.record(&err);
+        tracing::error!("sqlite {sql} failed: {err}; check permissions and reopen the writer");
+    }
+}
+
+fn execute_job(
+    conn: &Connection,
+    job: WriteJob,
+    errors: &mut journal::GroupErrors,
+) -> (Deferred, bool) {
+    match job {
         WriteJob::Plan(plan, tx) => {
-            let r = run_plan(conn, &plan);
+            let r = run_plan(conn, &plan).map_err(|err| errors.statement(err));
             let failed = r.is_err();
             (Deferred::Data(tx, r), failed)
         }
         WriteJob::Raw { sql, params, reply } => {
-            let r =
-                exec_write(conn, &sql, &params).map(|affected| DataResult::new(vec![], affected));
+            let r = exec_write(conn, &sql, &params)
+                .map_err(|err| errors.statement(err))
+                .map(|affected| DataResult::new(vec![], affected));
             let failed = r.is_err();
             (Deferred::Data(reply, r), failed)
         }
@@ -213,57 +256,16 @@ fn process_in_savepoint(conn: &Connection, idx: usize, job: WriteJob) -> Deferre
             let r = conn
                 .execute(&sql, [])
                 .map(|_| DataResult::new(vec![], 0))
-                .map_err(|e| classify_sqlite_ddl_error(&e));
+                .map_err(|err| errors.ddl(err));
             let failed = r.is_err();
             (Deferred::Data(tx, r), failed)
         }
         WriteJob::Batch(plans, tx) => {
-            let r = run_batch_in_savepoint(conn, &plans);
+            let r = run_batch_in_savepoint(conn, &plans, errors);
             let failed = r.is_err();
             (Deferred::Batch(tx, r), failed)
         }
-    };
-    if failed {
-        // The job's own writes (if any) are undone; siblings are untouched.
-        let _ = conn.execute_batch(&format!("ROLLBACK TO {sp}"));
     }
-    let _ = conn.execute_batch(&format!("RELEASE {sp}"));
-    outcome
-}
-
-/// The atomic-batch contract inside the group: all items or none. The caller
-/// (`process_in_savepoint`) rolls the enclosing savepoint back on Err, which
-/// undoes every item executed before the poison one.
-fn run_batch_in_savepoint(
-    conn: &Connection,
-    plans: &[(SqlPlan, String)],
-) -> DataPlaneResult<BatchSummary> {
-    let mut items: Vec<BatchItemOutcome> = Vec::with_capacity(plans.len());
-    for (idx, (plan, _kind)) in plans.iter().enumerate() {
-        let res = if plan.returns_rows {
-            query_rows(conn, &plan.sql, &plan.params).map(|_| 0u64)
-        } else {
-            exec_write(conn, &plan.sql, &plan.params)
-        };
-        match res {
-            Ok(affected) => items.push(BatchItemOutcome {
-                index: idx as u32,
-                status: BatchItemStatus::Ok,
-                affected_rows: affected,
-                error: None,
-            }),
-            Err(e) => {
-                return Err(DataPlaneError::prefix_message(
-                    &format!("batch item {idx}: "),
-                    e,
-                ))
-            }
-        }
-    }
-    Ok(BatchSummary {
-        atomic: true,
-        items,
-    })
 }
 
 #[cfg(test)]

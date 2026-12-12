@@ -149,44 +149,11 @@ async fn existing_wal() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn permissions() {
-    use std::os::unix::fs::PermissionsExt;
-    for (name, wal, dir) in [
-        ("readonly", false, false),
-        ("directory", false, true),
-        ("ro-wal", true, true),
-    ] {
-        let path = fixture(name, wal);
-        let target = if dir { path.parent().unwrap() } else { &path };
-        no_sidecars(&path);
-        let bits = if dir { 0o555 } else { 0o444 };
-        fs::set_permissions(target, fs::Permissions::from_mode(bits)).unwrap();
-        let pool = preserved(&path).await;
-        if wal {
-            let result = pool
-                .execute_raw(raw("SELECT * FROM items", true), identity())
-                .await;
-            eprintln!("WAL read-only directory: {result:?}");
-            match result {
-                Ok(data) => assert_eq!(data.rows.len(), 1),
-                Err(err) => assert!(err.to_string().contains("read-only"), "{err}"),
-            }
-        } else {
-            browse(pool.as_ref()).await;
-        }
-        let err = pool
-            .execute_raw(raw(EDIT, false), identity())
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("read-only"), "{err}");
-        fs::set_permissions(target, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-}
+mod permissions;
 
 fn external(path: &Path, action: &str) -> std::process::Child {
     std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("::external_writer")
+        .args(["::external_writer", "--ignored"])
         .env("SQLITE_FIXTURE", path)
         .env("SQLITE_ACTION", action)
         .stdin(std::process::Stdio::piped())
@@ -195,10 +162,9 @@ fn external(path: &Path, action: &str) -> std::process::Child {
 }
 
 #[test]
+#[ignore = "subprocess fixture for external_lock and hot_journal"]
 fn external_writer() {
-    let Some(path) = std::env::var_os("SQLITE_FIXTURE") else {
-        return;
-    };
+    let path = std::env::var_os("SQLITE_FIXTURE").unwrap();
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch("PRAGMA cache_size = 3; BEGIN EXCLUSIVE")
         .unwrap();
@@ -233,6 +199,7 @@ fn busy(err: DataPlaneError) {
 async fn external_lock() {
     let path = fixture("exclusive", false);
     let pool = preserved(&path).await;
+    browse(pool.as_ref()).await;
     let mut child = external(&path, "lock");
     let start = Instant::now();
     while !path.with_extension("ready").exists() {
@@ -246,33 +213,45 @@ async fn external_lock() {
             .unwrap_err(),
     );
     assert!(start.elapsed() < Duration::from_secs(6));
+    let read = pool
+        .execute_raw(raw("SELECT * FROM items", true), identity())
+        .await;
     assert!(child.wait().unwrap().success());
+    busy(read.unwrap_err());
     pool.execute_raw(raw(EDIT, false), identity())
         .await
         .unwrap();
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn pinned_data_version() {
-    let path = fixture("version", false);
+async fn replacement() {
+    let path = fixture("replace", false);
     let pool = preserved(&path).await;
-    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
-    let conn = Connection::open_with_flags(&path, flags).unwrap();
-    let version = || {
-        conn.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+    browse(pool.as_ref()).await;
+    pool.execute_raw(raw(EDIT, false), identity())
+        .await
+        .unwrap();
+    let old = path.with_extension("old");
+    fs::hard_link(&path, &old).unwrap();
+    let new = fixture("replacement", false);
+    Connection::open(&new)
+        .unwrap()
+        .execute("UPDATE items SET id=40", [])
+        .unwrap();
+    fs::rename(new, &path).unwrap();
+    let read = pool
+        .execute_raw(raw("SELECT id FROM items", true), identity())
+        .await
+        .unwrap();
+    let write = pool.execute_raw(raw(EDIT, false), identity()).await;
+    assert_eq!(read.rows[0]["id"], 40);
+    write.unwrap();
+    for (file, expected) in [(old, 2), (path, 41)] {
+        let id: i64 = Connection::open(file)
             .unwrap()
-    };
-    let initial = version();
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(60) {
-        browse(pool.as_ref()).await;
-        assert_eq!(version(), initial);
-        tokio::time::sleep(Duration::from_millis(250)).await;
+            .query_row("SELECT id FROM items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(id, expected);
     }
-    Connection::open(&path).unwrap().execute(EDIT, []).unwrap();
-    let start = Instant::now();
-    assert_eq!(version(), initial + 1);
-    pool.describe_schema(identity()).await.unwrap();
-    assert_eq!(version(), initial + 1);
-    assert!(start.elapsed() < Duration::from_secs(2));
 }

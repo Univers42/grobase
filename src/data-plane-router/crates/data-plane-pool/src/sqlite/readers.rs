@@ -37,7 +37,7 @@ const MAX_READERS: usize = 16;
 struct Inner {
     path: Arc<str>,
     flags: OpenFlags,
-    free: Mutex<Vec<Connection>>,
+    free: Mutex<Vec<(Option<journal::Identity>, Connection)>>,
     permits: Arc<Semaphore>,
     created: AtomicUsize,
     closed: AtomicBool,
@@ -54,6 +54,7 @@ pub(super) struct PoolStatus {
 
 pub(super) struct Reader {
     slot: Arc<Mutex<Option<Connection>>>,
+    identity: Option<journal::Identity>,
     home: Arc<Inner>,
     permit: Option<OwnedSemaphorePermit>,
 }
@@ -83,24 +84,27 @@ impl ReaderPool {
             .acquire_owned()
             .await
             .map_err(|_| closed())?;
-        if journal::preserved(self.inner.flags) {
-            journal::check(&self.inner.path, false).map_err(|err| journal::access_error(&err))?;
-        }
+        let identity = journal::preserved(self.inner.flags)
+            .then(|| journal::check(&self.inner.path, false))
+            .transpose()
+            .map_err(|err| journal::access_error(&err))?;
         let recycled = self
             .inner
             .free
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop();
+            .pop()
+            .filter(|(cached, _)| *cached == identity);
         let fresh = recycled.is_none();
         let conn = match recycled {
-            Some(conn) => conn,
+            Some((_, conn)) => conn,
             None => open_fresh(&self.inner.path, self.inner.flags).await?,
         };
         if fresh {
             self.inner.created.fetch_add(1, Ordering::Relaxed);
         }
         Ok(Reader {
+            identity,
             slot: Arc::new(Mutex::new(Some(conn))),
             home: Arc::clone(&self.inner),
             permit: Some(permit),
@@ -126,6 +130,10 @@ impl ReaderPool {
 }
 
 impl Reader {
+    pub(super) fn preserved(&self) -> bool {
+        self.identity.is_some()
+    }
+
     pub(super) async fn interact<T, F>(&self, f: F) -> Result<T, String>
     where
         F: FnOnce(&mut Connection) -> T + Send + 'static,
@@ -152,7 +160,7 @@ impl Drop for Reader {
                     .free
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(conn);
+                    .push((self.identity, conn));
             }
         }
         self.permit.take();

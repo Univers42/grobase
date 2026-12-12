@@ -160,7 +160,8 @@ impl EnginePool for SqlitePool {
             return self.submit(|reply| WriteJob::Plan(plan, reply)).await;
         }
         let obj = self.checkout().await?;
-        obj.interact(move |conn| run_plan(&*conn, &plan))
+        let classify = super::journal::read_error(obj.preserved());
+        obj.interact(move |conn| run_plan(&*conn, &plan).map_err(classify))
             .await
             .map_err(|e| DataPlaneError::Backend {
                 message: format!("sqlite interact: {e}"),
@@ -208,8 +209,9 @@ impl EnginePool for SqlitePool {
                 .await;
         }
         let obj = self.checkout().await?;
+        let classify = super::journal::read_error(obj.preserved());
         obj.interact(move |conn| {
-            let rows = query_rows(&*conn, &sql, &sql_params)?;
+            let rows = query_rows(&*conn, &sql, &sql_params).map_err(classify)?;
             let affected = rows.len() as u64;
             Ok(DataResult::new(rows, affected))
         })
@@ -225,7 +227,8 @@ impl EnginePool for SqlitePool {
     ) -> DataPlaneResult<SchemaDescriptor> {
         self.check_tenant(&identity)?;
         let obj = self.checkout().await?;
-        obj.interact(|conn| describe_schema_blocking(&*conn))
+        let preserve = obj.preserved();
+        obj.interact(move |conn| describe_schema_blocking(&*conn, preserve))
             .await
             .map_err(|e| DataPlaneError::Backend {
                 message: format!("sqlite introspect interact: {e}"),

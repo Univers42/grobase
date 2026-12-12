@@ -48,3 +48,21 @@ fn commit_busy_reaches_every_job_and_rolls_back() {
     drop((reader, writer));
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn writer_synchronous() {
+    let path = std::env::temp_dir().join(format!("sync-{}.db", std::process::id()));
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE items(id)")
+        .unwrap();
+    let rw = OpenFlags::SQLITE_OPEN_READ_WRITE;
+    for (flags, expected) in [(rw, 2), (rw | OpenFlags::SQLITE_OPEN_CREATE, 1)] {
+        let writer = open_writer_conn(path.to_str().unwrap(), flags).unwrap();
+        let sync: i64 = writer
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sync, expected);
+    }
+    std::fs::remove_file(path).unwrap();
+}

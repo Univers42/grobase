@@ -55,12 +55,15 @@ const SERVER_FILES: &[&str] = &["nano_meta.db", "pb_meta.db", "pb_logs.db"];
 const SIDECARS: &[&str] = &["", "-wal", "-shm", "-journal"];
 
 /// Preserved files must never negotiate a journal mode, even on a fresh checkout.
+/// NORMAL pairs with WAL to skip FULL's per-commit fsync (~10 ms per insert).
+/// Caveat: a crash can lose recent WAL commits. NORMAL can corrupt rollback
+/// journals on power loss, so preserved files keep SQLite's synchronous default.
 /// Caveat: SQLite's timeout bounds lock waits individually and can return early on deadlock.
 pub(super) fn tune(conn: &Connection, preserve: bool) -> rusqlite::Result<()> {
     if !preserve {
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
     }
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "busy_timeout", 5000)?;
     conn.pragma_update(None, "foreign_keys", "ON")
 }
