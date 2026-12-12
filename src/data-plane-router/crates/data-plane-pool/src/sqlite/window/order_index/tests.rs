@@ -87,6 +87,7 @@ async fn order_index_matches_slow_path() {
     let pool = pool(&path);
     let mut req = request(json!([["b", "desc"], ["a", "asc"]]));
     settle(&pool, &path, &req, None).await;
+    let before = registry::hits(&path);
     req["count"] = json!("exact");
     req["offset"] = json!(1000);
     let deep = both(&pool, &req, None).await;
@@ -100,6 +101,9 @@ async fn order_index_matches_slow_path() {
         resume["after"] = anchors["anchors"][1].clone();
         both(&pool, &resume, None).await;
     }
+    // A fast call that silently fell back would still match; the hit count proves it did not.
+    assert_eq!(registry::hits(&path) - before, 6);
+    assert!(!registry::outcomes(&path).contains(&"dropped"));
 }
 
 #[tokio::test]
@@ -158,11 +162,13 @@ async fn order_index_hit_is_light() {
         super::super::limiter::ROUTER.acquire(&path).await.unwrap(),
     );
     req["offset"] = json!(1023);
+    let before = registry::hits(&path);
     let pages = (0..4).map(|_| window(&pool, &req, (None, true)));
     let answered = tokio::time::timeout(Duration::from_secs(1), futures::future::join_all(pages))
         .await
         .expect("a hit queued behind heavy permits");
     assert!(answered.iter().all(Result::is_ok));
+    assert_eq!(registry::hits(&path) - before, 4);
 }
 
 /// OI4: two owners on one file get disjoint rows from separate vectors.
