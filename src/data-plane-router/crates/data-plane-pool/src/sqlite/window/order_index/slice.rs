@@ -82,7 +82,8 @@ fn page(conn: &Connection, entry: &Entry, plan: &mut Plan, spec: &Spec) -> Resul
     };
     plan.params.push(Param::Sql(SqlValue::Integer(0)));
     let page = position(conn, entry, plan, spec).and_then(|at| {
-        let ids = ids(entry, window(plan, (at, skip), entry.rowids.len()));
+        let range = window((plan.limit, plan.back), (at, skip), entry.rowids.len());
+        let ids = ids(entry, range);
         read(conn, plan, spec, (&ids, entry.rowids.len()))
     });
     plan.params.pop();
@@ -114,9 +115,14 @@ fn read(
     Ok(Some(page))
 }
 
-fn window(plan: &Plan, (at, skip): (usize, usize), n: usize) -> Range<usize> {
-    let span = plan.limit.saturating_add(1);
-    if plan.back {
+/// The vector positions a page reads: `limit` rows plus one to learn `has_more`.
+pub(super) fn window(
+    (limit, back): (usize, bool),
+    (at, skip): (usize, usize),
+    n: usize,
+) -> Range<usize> {
+    let span = limit.saturating_add(1);
+    if back {
         let end = at.saturating_sub(skip);
         end.saturating_sub(span)..end
     } else {
