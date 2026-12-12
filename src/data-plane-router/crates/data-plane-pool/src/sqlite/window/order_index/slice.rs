@@ -9,20 +9,39 @@
 //! request costs about log2(n) one-row probes, each prepared afresh.
 use super::super::super::journal;
 use super::super::cursor::Param;
-use super::super::{cells, db, Plan, Result};
+use super::super::{cells, db, Plan, Result, PAGE_DEADLINE};
 use super::registry::Entry;
 use super::Spec;
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
 use serde_json::{json, Value};
 use std::ops::Range;
 use std::sync::PoisonError;
+use std::time::Instant;
 
 /// The slow seek_index stops after this many anchors (seek_index.rs).
 const ANCHORS_MAX: usize = 4096;
 
 /// `Ok(None)` means the vector no longer describes the table.
+/// The hit holds the entry's mutex, so it gets the slow path's page deadline:
+/// a runaway statement must not queue every later hit on this vector.
+/// Caveat: the handler runs every 1000 VM steps, so time spent in the busy
+/// handler or in one blocking read overruns the deadline.
 pub(super) fn serve(entry: &Entry, plan: &mut Plan, spec: &Spec) -> Result<Option<Value>> {
-    let conn = entry.conn.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut conn = entry.conn.lock().unwrap_or_else(PoisonError::into_inner);
+    let deadline = Instant::now() + PAGE_DEADLINE;
+    conn.progress_handler(1000, Some(move || Instant::now() >= deadline))
+        .map_err(db)?;
+    let hit = checked(&conn, entry, plan, spec);
+    conn.progress_handler(0, None::<fn() -> bool>).map_err(db)?;
+    hit
+}
+
+fn checked(
+    conn: &Connection,
+    entry: &Entry,
+    plan: &mut Plan,
+    spec: &Spec,
+) -> Result<Option<Value>> {
     let tx = conn.unchecked_transaction().map_err(db)?;
     // The first read opens the snapshot that data_version then describes.
     tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
