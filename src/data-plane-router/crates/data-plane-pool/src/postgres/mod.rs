@@ -38,6 +38,7 @@
 mod adapter;
 mod cell;
 mod conn;
+mod contract;
 mod convert;
 mod crud;
 mod crud_build;

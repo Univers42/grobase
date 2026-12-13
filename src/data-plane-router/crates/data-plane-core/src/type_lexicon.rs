@@ -74,9 +74,13 @@ impl Lexicon {
 pub fn lexicon(engine: &str) -> Option<&'static Lexicon> {
     // Caveat: a malformed embedded file stays unavailable until a corrected binary is deployed.
     static SQLITE: OnceLock<Option<Lexicon>> = OnceLock::new();
+    static POSTGRESQL: OnceLock<Option<Lexicon>> = OnceLock::new();
     match engine {
         "sqlite" => SQLITE
             .get_or_init(|| Lexicon::parse(include_str!("../lexicon/sqlite.json")).ok())
+            .as_ref(),
+        "postgresql" => POSTGRESQL
+            .get_or_init(|| Lexicon::parse(include_str!("../lexicon/postgresql.json")).ok())
             .as_ref(),
         _ => None,
     }

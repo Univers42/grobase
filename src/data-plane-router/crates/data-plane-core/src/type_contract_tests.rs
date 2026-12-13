@@ -15,7 +15,11 @@ fn legacy_column_wire() {
 
 #[test]
 fn embedded_lexicons() {
-    assert!(!lexicon("sqlite").unwrap().is_empty());
+    for engine in ["sqlite", "postgresql"] {
+        let lex = lexicon(engine).unwrap();
+        assert!(!lex.is_empty(), "{engine}");
+        assert!(lex.get("NO SUCH TYPE").is_none());
+    }
 }
 
 // SQLite accepts any type name; a name PostgreSQL or MySQL documents carries their family.

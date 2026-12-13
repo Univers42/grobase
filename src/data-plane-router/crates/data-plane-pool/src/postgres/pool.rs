@@ -194,7 +194,8 @@ impl EnginePool for PostgresPool {
         identity: RequestIdentity,
     ) -> DataPlaneResult<SchemaDescriptor> {
         self.check_tenant(&identity)?;
-        schema::describe_schema(&self.pool, self.search_path_schema.as_deref()).await
+        let schema = self.search_path_schema.as_deref();
+        schema::describe_schema(&self.pool, schema, self.dialect).await
     }
 
     /// Read-only probe: the TLS label is the connector's mode, not the server's word (devil G4 P4).

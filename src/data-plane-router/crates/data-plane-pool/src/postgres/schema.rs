@@ -15,13 +15,14 @@
 //! thin guard+delegate. Each is byte-for-byte the pre-split method body, with
 //! the `self` fields it used passed in as parameters.
 
+use super::contract::decode_column;
 use super::convert::backend;
-use super::ddl::{build_pg_ddl, ddl_backend, is_duplicate_object, normalize_pg_type};
+use super::ddl::{build_pg_ddl, ddl_backend, is_duplicate_object};
 use super::row::decode_col;
 use data_plane_core::{
     ColumnSchema, DataPlaneError, DataPlaneResult, DatabaseMount, ForeignKeyRef, MigrationRequest,
-    MigrationResult, MigrationStatus, NormalizedType, SchemaDdlRequest, SchemaDdlResult,
-    SchemaDdlStatus, SchemaDescriptor, TableSchema,
+    MigrationResult, MigrationStatus, SchemaDdlRequest, SchemaDdlResult, SchemaDdlStatus,
+    SchemaDescriptor, TableSchema,
 };
 
 /// Admin-scoped migration runner. Identity is NOT applied as an RLS context
@@ -110,6 +111,7 @@ pub(super) async fn apply_migration(
 pub(super) async fn describe_schema(
     pool: &deadpool_postgres::Pool,
     search_path_schema: Option<&str>,
+    dialect: super::PgDialect,
 ) -> DataPlaneResult<SchemaDescriptor> {
     let client = pool.get().await.map_err(|e| DataPlaneError::Backend {
         message: format!("pool checkout failed: {e}"),
@@ -196,7 +198,9 @@ pub(super) async fn describe_schema(
     let col_rows = client
         .query(
             "SELECT c.table_name, c.column_name, c.udt_name, c.data_type,
-                        c.is_nullable, c.column_default, t.table_type
+                        c.is_nullable, c.column_default, t.table_type,
+                        c.character_maximum_length::int4, c.numeric_precision::int4,
+                        c.numeric_scale::int4
                  FROM information_schema.columns c
                  JOIN information_schema.tables t
                    ON t.table_schema = c.table_schema AND t.table_name = c.table_name
@@ -211,35 +215,13 @@ pub(super) async fn describe_schema(
     let mut views = std::collections::BTreeSet::new();
     for row in &col_rows {
         let table: String = decode_col(row, 0, "information_schema.columns")?;
-        let name: String = decode_col(row, 1, "information_schema.columns")?;
-        let udt: String = decode_col(row, 2, "information_schema.columns")?;
-        let data_type: String = decode_col(row, 3, "information_schema.columns")?;
-        let is_nullable: String = decode_col(row, 4, "information_schema.columns")?;
-        let default: Option<String> = decode_col(row, 5, "information_schema.columns")?;
         let table_type: String = decode_col(row, 6, "information_schema.tables")?;
         if table_type.eq_ignore_ascii_case("view") {
             views.insert(table.clone());
         }
 
-        let (normalized_type, enum_values) = match enums.get(&udt) {
-            // USER-DEFINED type with pg_enum rows → enum + its labels.
-            Some(values) if data_type == "USER-DEFINED" => {
-                (NormalizedType::Enum, Some(values.clone()))
-            }
-            _ => (normalize_pg_type(&udt), None),
-        };
-        let references = fks.get(&(table.clone(), name.clone())).cloned();
-        tables.entry(table).or_default().push(ColumnSchema {
-            name,
-            native_type: udt,
-            normalized_type,
-            nullable: is_nullable.eq_ignore_ascii_case("yes"),
-            default,
-            enum_values,
-            references,
-            inferred: false,
-            contract: None,
-        });
+        let column = decode_column(row, &table, dialect, &enums, &fks)?;
+        tables.entry(table).or_default().push(column);
     }
 
     Ok(SchemaDescriptor {
