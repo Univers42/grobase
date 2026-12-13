@@ -77,6 +77,8 @@ pub fn lexicon(engine: &str) -> Option<&'static Lexicon> {
     static POSTGRESQL: OnceLock<Option<Lexicon>> = OnceLock::new();
     static MSSQL: OnceLock<Option<Lexicon>> = OnceLock::new();
     static COCKROACHDB: OnceLock<Option<Lexicon>> = OnceLock::new();
+    static MYSQL: OnceLock<Option<Lexicon>> = OnceLock::new();
+    static MARIADB: OnceLock<Option<Lexicon>> = OnceLock::new();
     match engine {
         "sqlite" => SQLITE
             .get_or_init(|| Lexicon::parse(include_str!("../lexicon/sqlite.json")).ok())
@@ -89,6 +91,12 @@ pub fn lexicon(engine: &str) -> Option<&'static Lexicon> {
             .as_ref(),
         "cockroachdb" => COCKROACHDB
             .get_or_init(|| Lexicon::parse(include_str!("../lexicon/cockroachdb.json")).ok())
+            .as_ref(),
+        "mysql" => MYSQL
+            .get_or_init(|| Lexicon::parse(include_str!("../lexicon/mysql.json")).ok())
+            .as_ref(),
+        "mariadb" => MARIADB
+            .get_or_init(|| Lexicon::parse(include_str!("../lexicon/mariadb.json")).ok())
             .as_ref(),
         _ => None,
     }

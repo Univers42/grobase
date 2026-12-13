@@ -23,7 +23,7 @@
 use super::adapter::{dispatch_single, run_batch};
 use super::convert::{json_to_mysql_value, row_to_json};
 use super::error::{backend, ddl_backend};
-use super::schema::{build_mysql_ddl, normalize_mysql_type};
+use super::schema::build_mysql_ddl;
 use super::SUPPORTED_OPS;
 use super::*;
 use data_plane_core::{normalise_tls_version, normalise_version, EngineProbe, TlsPosture};
@@ -350,9 +350,6 @@ impl EnginePool for MysqlPool {
     /// `select_namespace`, same as the request path); shared_rls /
     /// db_per_tenant introspect the DSN-default database. Excludes the
     /// `_baas_migrations` marker table.
-    // ponytail: irreducible introspection — three information_schema queries
-    //   (PK, FK, columns) each feeding one accumulator, then assembled; the
-    //   three are sequential data dependencies, not independently extractable.
     async fn describe_schema(
         &self,
         identity: RequestIdentity,
@@ -360,90 +357,7 @@ impl EnginePool for MysqlPool {
         self.check_tenant(&identity)?;
         let mut conn = self.pool.get_conn().await.map_err(backend)?;
         self.select_namespace(&mut conn).await?;
-
-        // Primary keys, per table, in key ordinal order.
-        let pk_rows: Vec<(String, String)> = conn
-            .query(
-                "SELECT TABLE_NAME, COLUMN_NAME \
-                 FROM information_schema.KEY_COLUMN_USAGE \
-                 WHERE TABLE_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'PRIMARY' \
-                 ORDER BY TABLE_NAME, ORDINAL_POSITION",
-            )
-            .await
-            .map_err(backend)?;
-        let mut pks: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (table, column) in pk_rows {
-            pks.entry(table).or_default().push(column);
-        }
-
-        // Foreign keys: (table, column) → referenced (table, column).
-        let fk_rows: Vec<(String, String, String, String)> = conn
-            .query(
-                "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
-                 FROM information_schema.KEY_COLUMN_USAGE \
-                 WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL",
-            )
-            .await
-            .map_err(backend)?;
-        let mut fks: BTreeMap<(String, String), ForeignKeyRef> = BTreeMap::new();
-        for (table, column, ref_table, ref_column) in fk_rows {
-            fks.insert(
-                (table, column),
-                ForeignKeyRef {
-                    table: ref_table,
-                    column: ref_column,
-                },
-            );
-        }
-
-        // Columns of every table and view on the connected database: for a read-mostly
-        // customer the views are the reporting layer.
-        let col_rows: Vec<(String, String, String, String, Option<String>, String)> = conn
-            .query(
-                "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE, c.COLUMN_DEFAULT, t.TABLE_TYPE \
-                 FROM information_schema.COLUMNS c \
-                 JOIN information_schema.TABLES t \
-                   ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME \
-                 WHERE c.TABLE_SCHEMA = DATABASE() \
-                   AND t.TABLE_TYPE IN ('BASE TABLE', 'VIEW') \
-                   AND c.TABLE_NAME <> '_baas_migrations' \
-                 ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION",
-            )
-            .await
-            .map_err(backend)?;
-        let mut tables: BTreeMap<String, Vec<ColumnSchema>> = BTreeMap::new();
-        let mut views = std::collections::BTreeSet::new();
-        for (table, name, column_type, is_nullable, default, table_type) in col_rows {
-            if table_type.eq_ignore_ascii_case("view") {
-                views.insert(table.clone());
-            }
-            let (normalized_type, enum_values) = normalize_mysql_type(&column_type);
-            let references = fks.get(&(table.clone(), name.clone())).cloned();
-            tables.entry(table).or_default().push(ColumnSchema {
-                name,
-                native_type: column_type,
-                normalized_type,
-                nullable: is_nullable.eq_ignore_ascii_case("yes"),
-                default,
-                enum_values,
-                references,
-                inferred: false,
-                contract: None,
-            });
-        }
-
-        Ok(SchemaDescriptor {
-            engine: "mysql".to_string(),
-            tables: tables
-                .into_iter()
-                .map(|(name, columns)| TableSchema {
-                    read_only: views.contains(&name),
-                    primary_key: pks.remove(&name).unwrap_or_default(),
-                    name,
-                    columns,
-                })
-                .collect(),
-        })
+        super::describe::describe_schema(&mut conn).await
     }
 
     /// Engine-agnostic schema DDL (M22 step 2). Lowered to ONE statement by

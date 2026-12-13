@@ -15,7 +15,14 @@ fn legacy_column_wire() {
 
 #[test]
 fn embedded_lexicons() {
-    for engine in ["sqlite", "postgresql", "mssql", "cockroachdb"] {
+    for engine in [
+        "sqlite",
+        "postgresql",
+        "mssql",
+        "cockroachdb",
+        "mysql",
+        "mariadb",
+    ] {
         let lex = lexicon(engine).unwrap();
         assert!(!lex.is_empty(), "{engine}");
         assert!(lex.get("NO SUCH TYPE").is_none());

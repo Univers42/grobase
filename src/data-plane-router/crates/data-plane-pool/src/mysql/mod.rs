@@ -65,7 +65,11 @@ pub(super) use std::sync::Arc;
 pub(super) use tokio::sync::Mutex;
 
 mod adapter;
+mod contract;
+#[cfg(test)]
+mod contract_tests;
 mod convert;
+mod describe;
 mod dial;
 #[cfg(test)]
 mod dial_tests;
