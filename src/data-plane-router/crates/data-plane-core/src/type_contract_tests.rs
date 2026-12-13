@@ -18,6 +18,25 @@ fn embedded_lexicons() {
     assert!(!lexicon("sqlite").unwrap().is_empty());
 }
 
+// SQLite accepts any type name; a name PostgreSQL or MySQL documents carries their family.
+#[test]
+fn sqlite_borrows_documented_names() {
+    let lex = lexicon("sqlite").unwrap();
+    for (name, family) in [
+        ("YEAR", Family::Year),
+        ("UUID", Family::Uuid),
+        ("TIMESTAMPTZ", Family::DatetimeTz),
+        ("TIMESTAMP", Family::Datetime),
+        ("LONGTEXT", Family::Text),
+    ] {
+        let entry = lex.get(&tokenize(name).key).unwrap();
+        assert_eq!(entry.bits.family(), family, "{name}");
+        // Only the family is lent: MySQL's YEAR stops at 2155, a SQLite column does not.
+        assert!(entry.params.is_empty() && entry.min.is_none() && entry.max.is_none());
+    }
+    assert!(lex.get("FOO").is_none());
+}
+
 #[test]
 fn positional_caps_and_future_names() {
     let lex = Lexicon::parse(
