@@ -30,6 +30,8 @@ type DecodeError = Box<dyn Error + Sync + Send>;
 
 #[cfg(test)]
 mod float_tests;
+#[cfg(test)]
+mod temporal_tests;
 
 /// One decoded cell. Accepts every type so the row read never fails on
 /// type-checking; unsupported types fail in `from_sql` with a clear message.

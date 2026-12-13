@@ -162,6 +162,10 @@ impl ToSql for JsonParam {
                     .ok_or("bytea expects \\x-prefixed hex")?
                     .to_sql(ty, out),
                 Type::TIME => s.parse::<chrono::NaiveTime>()?.to_sql(ty, out),
+                Type::TIMETZ => {
+                    super::timetz::write_timetz(s, out)?;
+                    Ok(IsNull::No)
+                }
                 Type::UUID => s.parse::<uuid::Uuid>()?.to_sql(ty, out),
                 Type::TIMESTAMPTZ => s.parse::<chrono::DateTime<chrono::Utc>>()?.to_sql(ty, out),
                 Type::TIMESTAMP => s.parse::<chrono::NaiveDateTime>()?.to_sql(ty, out),

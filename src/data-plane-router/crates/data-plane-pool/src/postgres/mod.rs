@@ -56,6 +56,7 @@ mod row_tests;
 mod schema;
 mod search;
 mod sslmode;
+mod timetz;
 mod tx;
 
 // ── crate-facing facade ──────────────────────────────────────────────────────
