@@ -65,6 +65,9 @@ mod schema;
 mod temporal;
 #[cfg(test)]
 mod temporal_tests;
+mod temporal_write;
+#[cfg(test)]
+mod temporal_write_tests;
 
 const RESERVED_COLUMNS: &[&str] = &["owner_id", "tenant_id"];
 

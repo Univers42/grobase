@@ -123,6 +123,7 @@ impl EnginePool for MssqlPool {
             sql,
             params: bound,
             returns_rows: expect_rows,
+            write_guard: None,
         };
         let mut conn = self.conn().await?;
         run_plan(&mut conn, &plan).await
@@ -209,6 +210,9 @@ async fn run_plan(
     conn: &mut bb8::PooledConnection<'_, DialManager>,
     plan: &SqlPlan,
 ) -> DataPlaneResult<DataResult> {
+    if let Some(guard) = &plan.write_guard {
+        super::temporal_write::verify_write(conn, guard).await?;
+    }
     let refs: Vec<&dyn ToSql> = plan.params.iter().map(|p| p as &dyn ToSql).collect();
     if plan.returns_rows {
         let rows = conn

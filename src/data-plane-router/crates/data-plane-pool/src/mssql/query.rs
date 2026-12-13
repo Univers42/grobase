@@ -28,6 +28,7 @@ pub(super) struct SqlPlan {
     pub(super) sql: String,
     pub(super) params: Vec<P>,
     pub(super) returns_rows: bool,
+    pub(super) write_guard: Option<super::temporal_write::WriteGuard>,
 }
 
 /// A bound parameter (owned so it outlives the borrow tiberius needs).
@@ -117,6 +118,7 @@ pub(super) fn build_list(op: &DataOperation, owner: Option<&str>) -> DataPlaneRe
         ),
         params: binder.params,
         returns_rows: true,
+        write_guard: None,
     })
 }
 
@@ -128,6 +130,7 @@ fn build_get(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlPlan
         sql: format!("SELECT TOP 1 * FROM {table}{where_sql}"),
         params: binder.params,
         returns_rows: true,
+        write_guard: None,
     })
 }
 
@@ -145,6 +148,7 @@ fn build_insert(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlP
         sql: format!("INSERT INTO {table} ({col_sql}) VALUES ({ph})"),
         params: binder.params,
         returns_rows: false,
+        write_guard: super::temporal_write::write_guard(&op.resource, &columns),
     })
 }
 
@@ -168,6 +172,7 @@ fn build_update(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlP
         sql: format!("UPDATE {table} SET {}{where_sql}", set_parts.join(", ")),
         params: binder.params,
         returns_rows: false,
+        write_guard: super::temporal_write::write_guard(&op.resource, &set_cols),
     })
 }
 
@@ -180,6 +185,7 @@ fn build_delete(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlP
         sql: format!("DELETE FROM {table}{where_sql}"),
         params: binder.params,
         returns_rows: false,
+        write_guard: None,
     })
 }
 
@@ -262,6 +268,7 @@ fn build_upsert(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<SqlP
         sql,
         params: binder.params,
         returns_rows: false,
+        write_guard: super::temporal_write::write_guard(&op.resource, &columns),
     })
 }
 
@@ -319,6 +326,7 @@ fn build_aggregate(op: &DataOperation, owner: Option<&str>) -> DataPlaneResult<S
         ),
         params: binder.params,
         returns_rows: true,
+        write_guard: None,
     })
 }
 
