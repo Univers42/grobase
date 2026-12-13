@@ -18,6 +18,7 @@ use super::BoxedParam;
 use bytes::BytesMut;
 use data_plane_core::DataPlaneError;
 use serde_json::Value;
+use std::borrow::Cow;
 use tokio_postgres::types::{to_sql_checked, IsNull, Kind, ToSql, Type};
 
 // ponytail: this 58-line classifier is one match over SQLSTATE prefixes + a
@@ -86,11 +87,10 @@ pub(super) fn backend(e: &tokio_postgres::Error) -> DataPlaneError {
 /// target column type (see [`JsonParam`]). One boxed param per value; the
 /// adaptation happens later, at serialize time, when the column type is known.
 pub(super) fn json_param(value: &Value) -> BoxedParam {
-    Box::new(JsonParam(value.clone()))
+    Box::new(JsonParam(Cow::Owned(value.clone())))
 }
 
-/// A JSON value bound as a Postgres parameter whose binary encoding is chosen
-/// from the *target column type*, not from the JSON shape.
+/// Owned parameters and borrowed array elements encode according to the target column type.
 ///
 /// Postgres infers each `$n` placeholder's type from its use site (the column it
 /// is assigned to or compared against) during `PREPARE`, so by the time
@@ -107,9 +107,9 @@ pub(super) fn json_param(value: &Value) -> BoxedParam {
 /// `InvalidRequest` (400), and adding real `numeric`/array support, is the
 /// shared value-coercion follow-up tracked in product-plan doc 02.
 #[derive(Debug)]
-pub(super) struct JsonParam(pub(super) Value);
+pub(super) struct JsonParam<'a>(pub(super) Cow<'a, Value>);
 
-impl ToSql for JsonParam {
+impl ToSql for JsonParam<'_> {
     fn to_sql(
         &self,
         ty: &Type,
@@ -123,7 +123,7 @@ impl ToSql for JsonParam {
         // `bytea` (which accepts any bytes) and length-coincident cases would be
         // silently corrupted. The explicit arms already match `ty`, so they use
         // the cheaper `to_sql`.
-        match &self.0 {
+        match self.0.as_ref() {
             Value::Null => Ok(IsNull::Yes),
             Value::Bool(b) => b.to_sql_checked(ty, out),
             Value::Number(n) => match *ty {
@@ -186,8 +186,10 @@ impl ToSql for JsonParam {
                 // (int4, bytea, …) is rejected by the inner `accepts`.
                 _ => s.to_sql_checked(ty, out),
             },
-            // arrays and objects are sent as a jsonb document (rejected if the
-            // column is not json/jsonb).
+            Value::Array(values) => match ty.kind() {
+                Kind::Array(element) => super::array_param::write(values, ty, element, out),
+                _ => self.0.to_sql_checked(ty, out),
+            },
             other => other.to_sql_checked(ty, out),
         }
     }
@@ -294,7 +296,7 @@ mod tests {
     /// the serialization error.
     fn encode(value: Value, ty: &Type) -> Result<(IsNull, BytesMut), String> {
         let mut buf = BytesMut::new();
-        match JsonParam(value).to_sql(ty, &mut buf) {
+        match JsonParam(Cow::Owned(value)).to_sql(ty, &mut buf) {
             Ok(is_null) => Ok((is_null, buf)),
             Err(e) => Err(e.to_string()),
         }
@@ -387,7 +389,7 @@ mod tests {
             "public".to_string(),
         );
         let mut buf = bytes::BytesMut::new();
-        let result = JsonParam(serde_json::json!("delivered")).to_sql(&enum_type, &mut buf);
+        let result = JsonParam(Cow::Owned(json!("delivered"))).to_sql(&enum_type, &mut buf);
         assert!(matches!(result, Ok(IsNull::No)));
         assert_eq!(&buf[..], b"delivered");
     }

@@ -36,6 +36,7 @@
 //! - [`crud_build`] — the pure mutating-op SQL builders (owner-scoped, tested).
 
 mod adapter;
+mod array_param;
 mod cell;
 mod cockroach_contract;
 mod conn;
