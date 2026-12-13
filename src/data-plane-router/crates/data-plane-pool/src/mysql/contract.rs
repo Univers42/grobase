@@ -5,7 +5,7 @@
 
 use super::schema::normalize_mysql_type;
 use data_plane_core::{
-    type_contract::ColumnContract,
+    type_contract::{Auto, ColumnContract},
     type_family::Family,
     type_lexicon::{contract_of, lexicon, Entry},
     type_token::{tokenize, Declared},
@@ -17,6 +17,8 @@ pub(super) struct MysqlColumnFacts<'a> {
     pub column_type: &'a str,
     /// CHARACTER_OCTET_LENGTH
     pub octets: Option<u64>,
+    /// information_schema.COLUMNS.EXTRA
+    pub extra: &'a str,
     /// The session facts read once per describe.
     pub session: Session,
 }
@@ -81,7 +83,15 @@ pub(super) fn contract(facts: &MysqlColumnFacts<'_>) -> ColumnContract {
     //   alone does not refuse on a non-transactional table (MyISAM) after the
     //   first row of a multi-row statement.
     c.enforced = facts.session.strict && (c.enforced || c.max_bytes.is_some());
+    c.auto = auto_of(facts.extra);
     c
+}
+
+fn auto_of(extra: &str) -> Option<Auto> {
+    extra
+        .split_ascii_whitespace()
+        .any(|w| w.eq_ignore_ascii_case("auto_increment"))
+        .then_some(Auto::Identity)
 }
 
 fn engine_of(session: Session) -> &'static str {
@@ -163,3 +173,7 @@ fn unknown() -> ColumnContract {
         ..ColumnContract::default()
     }
 }
+
+#[cfg(test)]
+#[path = "auto_tests.rs"]
+mod auto_tests;

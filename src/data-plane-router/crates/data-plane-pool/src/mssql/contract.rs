@@ -3,7 +3,7 @@
 //! this module decides which catalog numbers are a *declared* cap.
 
 use data_plane_core::{
-    type_contract::ColumnContract,
+    type_contract::{Auto, ColumnContract},
     type_family::Family,
     type_lexicon::{contract_of, lexicon},
     type_token::{Declared, TypeArg},
@@ -18,6 +18,8 @@ pub(super) struct MssqlColumnFacts<'a> {
     pub num_precision: Option<u8>,
     /// NUMERIC_SCALE
     pub num_scale: Option<i32>,
+    /// COLUMNPROPERTY(..., 'IsIdentity') = 1
+    pub is_identity: bool,
     /// SESSIONPROPERTY('ANSI_WARNINGS') = 1 on this connection
     pub ansi_warnings: bool,
 }
@@ -78,5 +80,8 @@ pub(super) fn contract(facts: &MssqlColumnFacts<'_>) -> ColumnContract {
     //   silently instead of refusing.
     c.enforced = facts.ansi_warnings
         && (c.precision.is_some() || c.scale.is_some() || c.max_bytes.is_some());
+    if facts.is_identity {
+        c.auto = Some(Auto::IdentityAlways);
+    }
     c
 }

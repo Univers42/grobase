@@ -17,6 +17,7 @@ type ColumnRow = (
     Option<String>,
     String,
     Option<u64>,
+    String,
 );
 
 // ponytail: irreducible introspection — three information_schema queries
@@ -65,7 +66,7 @@ pub(super) async fn describe_schema(conn: &mut Conn) -> DataPlaneResult<SchemaDe
     let col_rows: Vec<ColumnRow> = conn
         .query(
             "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.COLUMN_TYPE, c.IS_NULLABLE, \
-             c.COLUMN_DEFAULT, t.TABLE_TYPE, c.CHARACTER_OCTET_LENGTH \
+             c.COLUMN_DEFAULT, t.TABLE_TYPE, c.CHARACTER_OCTET_LENGTH, c.EXTRA \
              FROM information_schema.COLUMNS c \
              JOIN information_schema.TABLES t \
                ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME \
@@ -78,7 +79,7 @@ pub(super) async fn describe_schema(conn: &mut Conn) -> DataPlaneResult<SchemaDe
         .map_err(backend)?;
     let mut tables: BTreeMap<String, Vec<ColumnSchema>> = BTreeMap::new();
     let mut views = std::collections::BTreeSet::new();
-    for (table, name, column_type, is_nullable, default, table_type, octets) in col_rows {
+    for (table, name, column_type, is_nullable, default, table_type, octets, extra) in col_rows {
         if table_type.eq_ignore_ascii_case("view") {
             views.insert(table.clone());
         }
@@ -87,6 +88,7 @@ pub(super) async fn describe_schema(conn: &mut Conn) -> DataPlaneResult<SchemaDe
         let facts = MysqlColumnFacts {
             column_type: &column_type,
             octets,
+            extra: &extra,
             session,
         };
         let column_contract = contract(&facts);

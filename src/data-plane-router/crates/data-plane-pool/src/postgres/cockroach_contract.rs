@@ -30,11 +30,13 @@ pub(super) fn contract(facts: &PgColumnFacts<'_>) -> ColumnContract {
     } else {
         declared(sql_type, facts.char_len)
     };
-    match lexicon("cockroachdb").and_then(|lex| lex.get(&declared.key)) {
+    let mut c = match lexicon("cockroachdb").and_then(|lex| lex.get(&declared.key)) {
         Some(entry) => contract_of(entry, &declared),
         // A schema-qualified user type that is not an enum has no lexicon entry.
         None => unknown(),
-    }
+    };
+    c.auto = super::contract::auto_of(facts);
+    c
 }
 
 fn unknown() -> ColumnContract {

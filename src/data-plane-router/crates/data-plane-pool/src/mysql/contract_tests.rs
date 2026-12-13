@@ -18,6 +18,7 @@ fn c(column_type: &str, octets: Option<u64>, session: Session) -> ColumnContract
     let c = contract(&MysqlColumnFacts {
         column_type,
         octets,
+        extra: "",
         session,
     });
     assert!(

@@ -15,6 +15,10 @@ pub enum Affinity {
 #[serde(rename_all = "snake_case")]
 pub enum Auto {
     Rowid,
+    /// The engine assigns the next key when the client sends none; a client value is accepted.
+    Identity,
+    /// The engine assigns the key and refuses a client value on insert and on update.
+    IdentityAlways,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

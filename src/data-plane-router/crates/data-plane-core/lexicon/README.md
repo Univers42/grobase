@@ -28,7 +28,7 @@ plus each engine adapter:
 | `max` | Fixed maximum value as decimal string | Type has no fixed upper bound |
 | `enforced` | Engine rejects values over `max_chars`/`max_bytes`/`precision`/`scale` on this connection | `false` (omitted on wire) |
 | `loose` | Engine stores any value kind in the column (non-`STRICT` SQLite table) | `false` (omitted on wire) |
-| `auto` | Engine assigns value when omitted (`rowid` for SQLite `INTEGER` sole PK) | `None` (omitted on wire) |
+| `auto` | Engine assigns value when omitted: `rowid` (SQLite), `identity` (PostgreSQL/CockroachDB `BY DEFAULT`/`nextval`/`unique_rowid()`, MySQL/MariaDB/TiDB `AUTO_INCREMENT`), `identity_always` (PostgreSQL/CockroachDB `ALWAYS`, SQL Server `IDENTITY`) | `None` (omitted on wire) |
 
 Wire example from `nvarchar_wire_json`
 (`src/data-plane-router/crates/data-plane-pool/src/mssql/contract_tests.rs:237,242`):

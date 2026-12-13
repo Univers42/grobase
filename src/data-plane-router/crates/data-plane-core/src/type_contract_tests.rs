@@ -111,3 +111,15 @@ fn positional_caps_and_future_names() {
         (None, None, None, false)
     );
 }
+
+#[test]
+fn auto_variants_serialize_and_round_trip() {
+    use crate::type_contract::Auto;
+    for (variant, json) in [
+        (Auto::Identity, r#""identity""#),
+        (Auto::IdentityAlways, r#""identity_always""#),
+    ] {
+        assert_eq!(serde_json::to_string(&variant).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Auto>(json).unwrap(), variant);
+    }
+}

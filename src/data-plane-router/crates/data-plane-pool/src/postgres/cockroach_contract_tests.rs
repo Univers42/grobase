@@ -9,6 +9,8 @@ fn facts<'a>(data_type: &'a str, udt: &'a str, sql_type: Option<&'a str>) -> PgC
         num_scale: None,
         is_enum: false,
         sql_type,
+        identity: None,
+        default: None,
     }
 }
 
@@ -166,4 +168,38 @@ fn string_cap_wire_json() {
         serde_json::to_string(&contract(&f)).unwrap(),
         r#"{"family":"text","max_chars":40,"enforced":true}"#
     );
+}
+
+#[test]
+fn cockroach_auto_mapping_trap_and_out_cases() {
+    use data_plane_core::type_contract::Auto;
+
+    let mut always = facts("integer", "int4", Some("INT4"));
+    always.identity = Some("ALWAYS");
+    // CockroachDB trap: identity columns also carry a nextval(...) default.
+    always.default = Some("nextval('public.t_c_seq'::REGCLASS)");
+    assert_eq!(contract(&always).auto, Some(Auto::IdentityAlways));
+
+    let mut by_default = facts("integer", "int4", Some("INT4"));
+    by_default.identity = Some("BY DEFAULT");
+    by_default.default = Some("nextval('public.t_d_seq'::REGCLASS)");
+    assert_eq!(contract(&by_default).auto, Some(Auto::Identity));
+
+    let mut nextval = facts("integer", "int4", Some("INT4"));
+    nextval.default = Some("nextval('public.own_seq'::REGCLASS)");
+    assert_eq!(contract(&nextval).auto, Some(Auto::Identity));
+
+    let mut serial = facts("bigint", "int8", Some("INT8"));
+    serial.default = Some("unique_rowid()");
+    assert_eq!(contract(&serial).auto, Some(Auto::Identity));
+
+    let mut uuid = facts("uuid", "uuid", Some("UUID"));
+    uuid.default = Some("gen_random_uuid()");
+    assert_eq!(contract(&uuid).auto, None);
+}
+
+#[test]
+fn cockroach_plain_column_wire_has_no_auto_key() {
+    let json = serde_json::to_string(&contract(&facts("integer", "int4", Some("INT4")))).unwrap();
+    assert!(!json.contains("\"auto\""), "{json}");
 }

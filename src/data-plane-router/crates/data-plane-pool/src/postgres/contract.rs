@@ -12,7 +12,7 @@
 
 use super::{ddl::normalize_pg_type, row::decode_col, PgDialect};
 use data_plane_core::{
-    type_contract::ColumnContract,
+    type_contract::{Auto, ColumnContract},
     type_family::Family,
     type_lexicon::{contract_of, lexicon},
     type_token::{Declared, TypeArg},
@@ -29,6 +29,10 @@ pub(super) struct PgColumnFacts<'a> {
     pub is_enum: bool,
     /// CockroachDB's own type spelling (`crdb_sql_type`); None on PostgreSQL.
     pub sql_type: Option<&'a str>,
+    /// `information_schema.columns.identity_generation` (`ALWAYS` or `BY DEFAULT`).
+    pub identity: Option<&'a str>,
+    /// `information_schema.columns.column_default`.
+    pub default: Option<&'a str>,
 }
 
 fn arguments(facts: &PgColumnFacts<'_>) -> Vec<TypeArg> {
@@ -44,6 +48,21 @@ fn arguments(facts: &PgColumnFacts<'_>) -> Vec<TypeArg> {
         return args;
     }
     Vec::new()
+}
+
+pub(super) fn auto_of(facts: &PgColumnFacts<'_>) -> Option<Auto> {
+    // Check identity_generation before column_default: CockroachDB identity
+    // columns also carry a `nextval(...)` default, which would mask ALWAYS.
+    match facts.identity {
+        Some(g) if g.eq_ignore_ascii_case("ALWAYS") => return Some(Auto::IdentityAlways),
+        Some(g) if g.eq_ignore_ascii_case("BY DEFAULT") => return Some(Auto::Identity),
+        _ => {}
+    }
+    let default = facts.default?;
+    if default.starts_with("nextval(") || default == "unique_rowid()" {
+        return Some(Auto::Identity);
+    }
+    None
 }
 
 pub(super) fn contract(facts: &PgColumnFacts<'_>) -> ColumnContract {
@@ -64,13 +83,15 @@ pub(super) fn contract(facts: &PgColumnFacts<'_>) -> ColumnContract {
         array_depth: 0,
         clipped: false,
     };
-    match lexicon("postgresql").and_then(|lex| lex.get(&declared.key)) {
+    let mut c = match lexicon("postgresql").and_then(|lex| lex.get(&declared.key)) {
         Some(entry) => contract_of(entry, &declared),
         None => ColumnContract {
             family: Family::Unknown,
             ..ColumnContract::default()
         },
-    }
+    };
+    c.auto = auto_of(facts);
+    c
 }
 
 fn dialect_contract(dialect: PgDialect, facts: &PgColumnFacts<'_>) -> Option<ColumnContract> {
@@ -92,7 +113,9 @@ pub(super) fn decode_column(
     let udt: String = decode_col(row, 2, SOURCE)?;
     let data_type: String = decode_col(row, 3, SOURCE)?;
     let is_nullable: String = decode_col(row, 4, SOURCE)?;
+    let default: Option<String> = decode_col(row, 5, SOURCE)?;
     let sql_type: Option<String> = decode_col(row, 10, SOURCE)?;
+    let identity: Option<String> = decode_col(row, 11, SOURCE)?;
     let labels = enums.get(&udt);
     let facts = PgColumnFacts {
         data_type: &data_type,
@@ -102,6 +125,8 @@ pub(super) fn decode_column(
         num_scale: decode_col(row, 9, SOURCE)?,
         is_enum: labels.is_some(),
         sql_type: sql_type.as_deref(),
+        identity: identity.as_deref(),
+        default: default.as_deref(),
     };
     let enum_values = labels.filter(|_| data_type == "USER-DEFINED").cloned();
     let normalized_type = if enum_values.is_some() {
@@ -116,12 +141,16 @@ pub(super) fn decode_column(
         native_type: udt,
         normalized_type,
         nullable: is_nullable.eq_ignore_ascii_case("yes"),
-        default: decode_col(row, 5, SOURCE)?,
+        default,
         enum_values,
         references,
         inferred: false,
     })
 }
+
+#[cfg(test)]
+#[path = "auto_tests.rs"]
+mod auto_tests;
 
 #[cfg(test)]
 mod tests {
@@ -136,6 +165,8 @@ mod tests {
             num_scale: None,
             is_enum: false,
             sql_type: None,
+            identity: None,
+            default: None,
         }
     }
 

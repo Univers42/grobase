@@ -206,7 +206,7 @@ pub(super) async fn describe_schema(
                 "SELECT c.table_name, c.column_name, c.udt_name, c.data_type,
                         c.is_nullable, c.column_default, t.table_type,
                         c.character_maximum_length::int4, c.numeric_precision::int4,
-                        c.numeric_scale::int4, {sql_type_column}
+                        c.numeric_scale::int4, {sql_type_column}, c.identity_generation
                  FROM information_schema.columns c
                  JOIN information_schema.tables t
                    ON t.table_schema = c.table_schema AND t.table_name = c.table_name

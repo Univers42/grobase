@@ -7,6 +7,7 @@ fn facts(data_type: &str) -> MssqlColumnFacts<'_> {
         octets: None,
         num_precision: None,
         num_scale: None,
+        is_identity: false,
         ansi_warnings: true,
     }
 }
@@ -241,4 +242,18 @@ fn nvarchar_wire_json() {
         serde_json::to_string(&contract(&f)).unwrap(),
         r#"{"family":"text","modifiers":["large","national"],"max_bytes":80}"#
     );
+}
+
+#[test]
+fn mssql_identity_sets_identity_always_and_non_identity_omits_auto() {
+    use data_plane_core::type_contract::Auto;
+
+    let mut id = facts("int");
+    id.is_identity = true;
+    assert_eq!(contract(&id).auto, Some(Auto::IdentityAlways));
+
+    let plain = facts("int");
+    assert_eq!(contract(&plain).auto, None);
+    let json = serde_json::to_string(&contract(&plain)).unwrap();
+    assert!(!json.contains("\"auto\""), "{json}");
 }

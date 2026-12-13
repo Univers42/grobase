@@ -18,7 +18,8 @@ pub(super) async fn describe_schema(
     let rows = conn
         .query(
             "SELECT t.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE, \
-             c.CHARACTER_OCTET_LENGTH, c.NUMERIC_PRECISION, c.NUMERIC_SCALE \
+             c.CHARACTER_OCTET_LENGTH, c.NUMERIC_PRECISION, c.NUMERIC_SCALE, \
+             COLUMNPROPERTY(OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME)), c.COLUMN_NAME, 'IsIdentity') \
              FROM INFORMATION_SCHEMA.TABLES t \
              JOIN INFORMATION_SCHEMA.COLUMNS c ON c.TABLE_NAME = t.TABLE_NAME \
              WHERE t.TABLE_TYPE = 'BASE TABLE' \
@@ -54,6 +55,7 @@ pub(super) async fn describe_schema(
             octets: row.try_get::<i32, _>(4).ok().flatten(),
             num_precision: row.try_get::<u8, _>(5).ok().flatten(),
             num_scale: row.try_get::<i32, _>(6).ok().flatten(),
+            is_identity: row.try_get::<i32, _>(7).ok().flatten() == Some(1),
             ansi_warnings,
         };
         tables
