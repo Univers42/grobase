@@ -21,12 +21,13 @@
 //   reusable owner-scope/bind helpers were already split to `scope`. Splitting
 //   the builders further (read vs write) would scatter shared lowering.
 
-use super::convert::{json_to_mysql_value, row_to_json};
+use super::convert::row_to_json;
 use super::error::backend;
 use super::scope::{
     build_order_by, build_owned_columns, build_owner_filter, build_safe_columns,
     render_insert_columns,
 };
+use super::temporal_write::resolve_write_params;
 use super::*;
 
 // ── operation implementations ───────────────────────────────────────────────
@@ -90,6 +91,7 @@ pub(super) async fn run_insert(
         });
     }
 
+    let params = resolve_write_params(q, &op.resource, &columns).await?;
     let frags = render_insert_columns(&columns)?;
     let sql = format!(
         "INSERT INTO {table} ({col_sql}) VALUES ({placeholders})",
@@ -100,7 +102,7 @@ pub(super) async fn run_insert(
     // exec_iter so we can read affected_rows + last_insert_id off the
     // QueryResult — the Queryable trait doesn't surface those on `q`.
     let result = q
-        .exec_iter(sql.as_str(), Params::Positional(frags.params))
+        .exec_iter(sql.as_str(), Params::Positional(params))
         .await
         .map_err(backend)?;
     let last_id = result.last_insert_id();
@@ -130,12 +132,11 @@ pub(super) async fn run_update(
         });
     }
 
-    let mut params: Vec<MysqlValue> = Vec::with_capacity(set_cols.len());
+    let mut params = resolve_write_params(q, &op.resource, &set_cols).await?;
     let mut set_parts = Vec::with_capacity(set_cols.len());
-    for (col, val) in &set_cols {
+    for (col, _) in &set_cols {
         let quoted = quote_mysql_ident(col)?;
         set_parts.push(format!("{quoted} = ?"));
-        params.push(json_to_mysql_value(val));
     }
 
     let (where_sql, mut where_params) = build_owner_filter(op.filter.as_ref(), identity, scoped)?;
@@ -191,6 +192,7 @@ pub(super) async fn run_upsert(
         });
     }
 
+    let params = resolve_write_params(q, &op.resource, &columns).await?;
     let frags = render_insert_columns(&columns)?;
     // SAFETY (cross-owner hijack): `ON DUPLICATE KEY UPDATE` fires on ANY
     // unique-key collision — including a row owned by a DIFFERENT principal
@@ -229,7 +231,7 @@ pub(super) async fn run_upsert(
     );
     let echo = frags.echo;
     let result = q
-        .exec_iter(sql.as_str(), Params::Positional(frags.params))
+        .exec_iter(sql.as_str(), Params::Positional(params))
         .await
         .map_err(backend)?;
     let affected = result.affected_rows();

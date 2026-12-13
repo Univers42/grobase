@@ -24,7 +24,7 @@
 use crate::dial_guard::classify::DenyClass;
 use crate::dial_guard::scope::{DialScope, Refusal};
 use data_plane_core::DataPlaneResult;
-use mysql_async::{Conn, Opts, OptsBuilder, Pool};
+use mysql_async::{Conn, Opts, OptsBuilder, Pool, PoolOpts};
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -174,5 +174,25 @@ pub(super) fn pinned_opts(opts: &Opts, ips: &[IpAddr]) -> Opts {
     OptsBuilder::from_opts(opts.clone())
         .resolved_ips(Some(ips.to_vec()))
         .prefer_socket(false)
+        .into()
+}
+
+/// Build pool options with the session time zone pinned to UTC.
+pub(super) fn build_pool_opts(
+    base_opts: Opts,
+    pool_opts: PoolOpts,
+    ssl_opts: Option<mysql_async::SslOpts>,
+) -> Opts {
+    let mut init = base_opts.init().to_vec();
+    let utc_pin = "SET time_zone = '+00:00'".to_string();
+    if !init.contains(&utc_pin) {
+        init.push(utc_pin);
+    }
+    // Caveat: pinning the session to UTC also changes NOW()/CURRENT_TIMESTAMP stored into a
+    // DATETIME by this connection: it is UTC, not the server's local time. TIMESTAMP is unaffected.
+    OptsBuilder::from_opts(base_opts)
+        .pool_opts(pool_opts)
+        .ssl_opts(ssl_opts)
+        .init(init)
         .into()
 }

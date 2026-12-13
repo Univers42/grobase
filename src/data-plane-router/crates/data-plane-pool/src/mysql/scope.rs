@@ -139,13 +139,11 @@ pub(super) fn require_object<'a>(
     }
 }
 
-/// Rendered SQL fragments + ordered bind parameters + the echo payload that
-/// the adapter returns to the caller. Avoids a 4-tuple return that clippy
-/// flags as `type_complexity`.
+/// Rendered SQL fragments + the echo payload that the adapter returns to the
+/// caller. Avoids a 3-tuple return that clippy flags as `type_complexity`.
 pub(super) struct InsertSqlFragments {
     pub(super) columns_sql: String,
     pub(super) placeholders: String,
-    pub(super) params: Vec<MysqlValue>,
     pub(super) echo: JsonMap<String, Value>,
 }
 
@@ -154,19 +152,16 @@ pub(super) fn render_insert_columns(
 ) -> DataPlaneResult<InsertSqlFragments> {
     let mut col_sql: Vec<String> = Vec::with_capacity(columns.len());
     let mut placeholders: Vec<&'static str> = Vec::with_capacity(columns.len());
-    let mut params: Vec<MysqlValue> = Vec::with_capacity(columns.len());
     let mut echo = JsonMap::with_capacity(columns.len());
     for (col, val) in columns {
         let quoted = quote_mysql_ident(col)?;
         col_sql.push(quoted);
         placeholders.push("?");
-        params.push(json_to_mysql_value(val));
         echo.insert(col.clone(), val.clone());
     }
     Ok(InsertSqlFragments {
         columns_sql: col_sql.join(", "),
         placeholders: placeholders.join(", "),
-        params,
         echo,
     })
 }

@@ -56,9 +56,7 @@ pub(super) use data_plane_core::{
 };
 pub(super) use mysql_async::prelude::Queryable;
 pub(super) use mysql_async::{Column, Value as MysqlValue};
-pub(super) use mysql_async::{
-    Conn, Opts, OptsBuilder, Params, PoolConstraints, PoolOpts, Row, TxOpts,
-};
+pub(super) use mysql_async::{Conn, Opts, Params, PoolConstraints, PoolOpts, Row, TxOpts};
 pub(super) use serde_json::{Map as JsonMap, Value};
 pub(super) use std::collections::BTreeMap;
 pub(super) use std::sync::Arc;
@@ -78,6 +76,12 @@ mod pool;
 mod query;
 mod schema;
 mod scope;
+mod temporal;
+#[cfg(test)]
+mod temporal_tests;
+mod temporal_write;
+#[cfg(test)]
+mod temporal_write_tests;
 mod tls;
 
 /// Fields the server controls — strip from any client payload before write,
@@ -876,7 +880,7 @@ mod tests {
     fn mysql_value_to_json_date_and_time_format() {
         assert_eq!(
             mysql_value_to_json(MysqlValue::Date(2026, 6, 17, 12, 30, 45, 123456)),
-            json!("2026-06-17T12:30:45.123456Z")
+            json!("2026-06-17T12:30:45.123456")
         );
         assert_eq!(
             mysql_value_to_json(MysqlValue::Time(false, 1, 2, 3, 4, 5)),

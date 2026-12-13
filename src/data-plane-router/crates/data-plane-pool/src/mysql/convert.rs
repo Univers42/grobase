@@ -27,6 +27,8 @@ pub(super) fn json_to_mysql_value(v: &Value) -> MysqlValue {
                 MysqlValue::Double(n.as_f64().unwrap_or(0.0))
             }
         }
+        // Caveat: a fraction longer than the column's precision is rounded by the server, not
+        // refused; 23:59:59.6 into a precision-0 column moves to the next second (and the next day).
         Value::String(s) => MysqlValue::Bytes(s.clone().into_bytes()),
         // Arrays + objects become JSON strings — MySQL 5.7+ has a JSON type
         // that accepts string literals.
@@ -51,13 +53,20 @@ pub(super) fn mysql_value_to_json(v: MysqlValue) -> Value {
             Ok(s) => Value::String(s),
             Err(e) => Value::String(data_plane_core::binary::hex_bytes(e.as_bytes())),
         },
-        MysqlValue::Date(y, mo, d, h, mi, s, us) => Value::String(format!(
-            "{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{us:06}Z"
-        )),
+        MysqlValue::Date(y, mo, d, h, mi, s, us) => super::temporal::format_mysql_date(
+            super::temporal::TemporalKind::Datetime,
+            super::temporal::DateParts {
+                y,
+                mo,
+                d,
+                h,
+                mi,
+                s,
+                us,
+            },
+        ),
         MysqlValue::Time(neg, days, h, mi, s, us) => {
-            let sign = if neg { "-" } else { "" };
-            let total_h = u64::from(days) * 24 + u64::from(h);
-            Value::String(format!("{sign}{total_h:02}:{mi:02}:{s:02}.{us:06}"))
+            super::temporal::format_mysql_time(neg, days, h, mi, s, us)
         }
     }
 }
@@ -74,7 +83,10 @@ pub(super) fn row_to_json(mut row: Row) -> Value {
     for (idx, col) in columns.iter().enumerate() {
         let name = col.name_str().into_owned();
         let raw: MysqlValue = row.take(idx).unwrap_or(MysqlValue::NULL);
-        out.insert(name, mysql_value_to_json(raw));
+        out.insert(
+            name,
+            super::temporal::mysql_value_to_json_for_column(raw, col.column_type()),
+        );
     }
     Value::Object(out)
 }
