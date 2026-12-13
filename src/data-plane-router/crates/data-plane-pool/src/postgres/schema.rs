@@ -195,19 +195,26 @@ pub(super) async fn describe_schema(
 
     // Columns of every table and view in the scoped schema, in ordinal order.
     let mut tables: std::collections::BTreeMap<String, Vec<ColumnSchema>> = Default::default();
+    // crdb_sql_type spells CockroachDB's own types; PostgreSQL has no such column.
+    let sql_type_column = match dialect {
+        super::PgDialect::Cockroach => "c.crdb_sql_type",
+        super::PgDialect::Postgres => "NULL::text",
+    };
     let col_rows = client
         .query(
-            "SELECT c.table_name, c.column_name, c.udt_name, c.data_type,
+            &format!(
+                "SELECT c.table_name, c.column_name, c.udt_name, c.data_type,
                         c.is_nullable, c.column_default, t.table_type,
                         c.character_maximum_length::int4, c.numeric_precision::int4,
-                        c.numeric_scale::int4
+                        c.numeric_scale::int4, {sql_type_column}
                  FROM information_schema.columns c
                  JOIN information_schema.tables t
                    ON t.table_schema = c.table_schema AND t.table_name = c.table_name
                  WHERE c.table_schema = $1
                    AND t.table_type IN ('BASE TABLE', 'VIEW')
                    AND c.table_name <> '_baas_migrations'
-                 ORDER BY c.table_name, c.ordinal_position",
+                 ORDER BY c.table_name, c.ordinal_position"
+            ),
             &[&schema],
         )
         .await

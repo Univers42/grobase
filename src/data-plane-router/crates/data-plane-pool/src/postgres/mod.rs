@@ -37,6 +37,7 @@
 
 mod adapter;
 mod cell;
+mod cockroach_contract;
 mod conn;
 mod contract;
 mod convert;

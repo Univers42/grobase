@@ -27,6 +27,8 @@ pub(super) struct PgColumnFacts<'a> {
     pub num_precision: Option<i32>,
     pub num_scale: Option<i32>,
     pub is_enum: bool,
+    /// CockroachDB's own type spelling (`crdb_sql_type`); None on PostgreSQL.
+    pub sql_type: Option<&'a str>,
 }
 
 fn arguments(facts: &PgColumnFacts<'_>) -> Vec<TypeArg> {
@@ -74,7 +76,7 @@ pub(super) fn contract(facts: &PgColumnFacts<'_>) -> ColumnContract {
 fn dialect_contract(dialect: PgDialect, facts: &PgColumnFacts<'_>) -> Option<ColumnContract> {
     match dialect {
         PgDialect::Postgres => Some(contract(facts)),
-        PgDialect::Cockroach => None,
+        PgDialect::Cockroach => Some(super::cockroach_contract::contract(facts)),
     }
 }
 
@@ -90,6 +92,7 @@ pub(super) fn decode_column(
     let udt: String = decode_col(row, 2, SOURCE)?;
     let data_type: String = decode_col(row, 3, SOURCE)?;
     let is_nullable: String = decode_col(row, 4, SOURCE)?;
+    let sql_type: Option<String> = decode_col(row, 10, SOURCE)?;
     let labels = enums.get(&udt);
     let facts = PgColumnFacts {
         data_type: &data_type,
@@ -98,6 +101,7 @@ pub(super) fn decode_column(
         num_precision: decode_col(row, 8, SOURCE)?,
         num_scale: decode_col(row, 9, SOURCE)?,
         is_enum: labels.is_some(),
+        sql_type: sql_type.as_deref(),
     };
     let enum_values = labels.filter(|_| data_type == "USER-DEFINED").cloned();
     let normalized_type = if enum_values.is_some() {
@@ -131,6 +135,7 @@ mod tests {
             num_precision: None,
             num_scale: None,
             is_enum: false,
+            sql_type: None,
         }
     }
 
@@ -231,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn only_postgres_adds_a_varchar_contract() {
+    fn postgres_and_cockroach_describe_a_capped_varchar() {
         let mut row = facts("character varying", "varchar");
         row.char_len = Some(40);
         let c = dialect_contract(PgDialect::Postgres, &row).unwrap();
@@ -239,12 +244,11 @@ mod tests {
             serde_json::to_string(&c).unwrap(),
             r#"{"family":"text","max_chars":40,"enforced":true}"#
         );
-        let wire = concat!(
-            r#"{"name":"v","native_type":"varchar","normalized_type":"text","nullable":true,"#,
-            r#""default":null,"enum_values":null,"references":null,"inferred":false}"#
+        row.sql_type = Some("VARCHAR(40)");
+        let c = dialect_contract(PgDialect::Cockroach, &row).unwrap();
+        assert_eq!(
+            serde_json::to_string(&c).unwrap(),
+            r#"{"family":"text","max_chars":40,"enforced":true}"#
         );
-        let mut column: ColumnSchema = serde_json::from_str(wire).unwrap();
-        column.contract = dialect_contract(PgDialect::Cockroach, &row);
-        assert_eq!(serde_json::to_string(&column).unwrap(), wire);
     }
 }
