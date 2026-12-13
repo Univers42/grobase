@@ -26,6 +26,9 @@ pub mod ports;
 pub mod schema;
 pub mod schema_ddl;
 pub mod temporal;
+pub mod temporal_fit;
+#[cfg(test)]
+mod temporal_fit_tests;
 #[cfg(test)]
 mod temporal_tests;
 pub mod transaction;

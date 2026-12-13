@@ -5,6 +5,8 @@ use super::error::backend;
 use super::*;
 use chrono::Utc;
 use data_plane_core::temporal::{date_text, parse_write_text, time_text, WriteText};
+pub(super) use data_plane_core::temporal_fit::needs_column_type_lookup;
+use data_plane_core::temporal_fit::{write_fit, ColumnKind, WriteFit};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TemporalWrite {
@@ -13,18 +15,14 @@ pub(super) enum TemporalWrite {
     Verbatim,
 }
 
-pub(super) fn needs_column_type_lookup(columns: &[(String, Value)]) -> bool {
-    columns.iter().any(|(_, val)| needs_type_check(val))
-}
-
-fn needs_type_check(val: &Value) -> bool {
-    let Value::String(text) = val else {
-        return false;
-    };
-    matches!(
-        parse_write_text(text),
-        Ok(WriteText::Instant(_) | WriteText::Civil(_) | WriteText::Date(_))
-    )
+fn mysql_column_kind(normalized: &str) -> Option<ColumnKind> {
+    match normalized {
+        "date" => Some(ColumnKind::Date),
+        "time" => Some(ColumnKind::Time),
+        "datetime" => Some(ColumnKind::Civil),
+        "timestamp" => Some(ColumnKind::Instant),
+        _ => None,
+    }
 }
 
 pub(super) fn temporal_write(
@@ -34,31 +32,30 @@ pub(super) fn temporal_write(
     value: WriteText,
 ) -> TemporalWrite {
     let normalized = target.trim().to_ascii_lowercase();
-    match (normalized.as_str(), value) {
-        ("timestamp", WriteText::Instant(dt)) => {
+    if normalized == "timestamp" {
+        if let WriteText::Instant(dt) = value {
             let utc = dt.with_timezone(&Utc).naive_utc();
-            TemporalWrite::Send(format!(
+            return TemporalWrite::Send(format!(
                 "{} {}",
                 date_text(utc.date()),
                 time_text(utc.time())
-            ))
+            ));
         }
-        ("timestamp", WriteText::Civil(_) | WriteText::Date(_)) => TemporalWrite::Refuse(format!(
-            "\"{raw_text}\" names no time zone but column {column} stores an instant. \
-                 Send it with an offset, e.g. 2025-03-09T16:45:10+00:00."
-        )),
-        (t @ ("datetime" | "date" | "time" | "year"), WriteText::Instant(_)) => {
-            let hint = match t {
-                "date" => "Send YYYY-MM-DD.",
-                "time" => "Send HH:MM:SS.",
-                "year" => "Send YYYY.",
-                _ => "Send YYYY-MM-DDTHH:MM:SS.",
-            };
-            TemporalWrite::Refuse(format!(
-                "\"{raw_text}\" carries a time zone but column {column} stores a date and time without one. {hint}"
-            ))
+    }
+    if normalized == "year" {
+        if let WriteText::Instant(_) = value {
+            return TemporalWrite::Refuse(format!(
+                "\"{raw_text}\" carries a time zone but column {column} stores a date and time without one. Send YYYY."
+            ));
         }
-        _ => TemporalWrite::Verbatim,
+        return TemporalWrite::Verbatim;
+    }
+    let Some(kind) = mysql_column_kind(&normalized) else {
+        return TemporalWrite::Verbatim;
+    };
+    match write_fit(kind, column, &value) {
+        WriteFit::Fits => TemporalWrite::Verbatim,
+        WriteFit::Refuse(msg) => TemporalWrite::Refuse(msg),
     }
 }
 
