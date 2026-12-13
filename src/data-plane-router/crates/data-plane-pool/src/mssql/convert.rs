@@ -46,7 +46,7 @@ pub(super) fn row_to_json(row: tiberius::Row) -> Value {
 // ponytail: irreducible value-conversion match — one arm per `tiberius::ColumnData`
 //   variant exercised by the safe CRUD surface; the catch-all stringifies the
 //   rest. Nothing to factor out.
-fn column_data_to_json(cell: ColumnData<'static>) -> Value {
+pub(super) fn column_data_to_json(cell: ColumnData<'static>) -> Value {
     match cell {
         ColumnData::U8(v) => v.map_or(Value::Null, |x| Value::Number(x.into())),
         ColumnData::I16(v) => v.map_or(Value::Null, |x| Value::Number(x.into())),
@@ -61,10 +61,20 @@ fn column_data_to_json(cell: ColumnData<'static>) -> Value {
         ColumnData::Binary(v) => v.map_or(Value::Null, |b| {
             Value::String(data_plane_core::binary::hex_bytes(&b))
         }),
-        // Date/time/xml variants aren't exercised by the safe CRUD surface; map
-        // any remaining variant to a stringified form rather than failing.
-        _ => Value::String("<unsupported-column-type>".to_string()),
+        cell @ (ColumnData::Date(_)
+        | ColumnData::Time(_)
+        | ColumnData::SmallDateTime(_)
+        | ColumnData::DateTime(_)
+        | ColumnData::DateTime2(_)
+        | ColumnData::DateTimeOffset(_)) => super::temporal::column_to_json(cell),
+        // Remaining variants (xml, …) aren't exercised by the safe CRUD surface;
+        // map them to a stringified form rather than failing.
+        _ => unsupported_column_value(),
     }
+}
+
+pub(super) fn unsupported_column_value() -> Value {
+    Value::String("<unsupported-column-type>".to_string())
 }
 
 pub(super) fn f64_to_json(f: f64) -> Value {

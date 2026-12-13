@@ -62,6 +62,9 @@ mod error;
 mod pool;
 mod query;
 mod schema;
+mod temporal;
+#[cfg(test)]
+mod temporal_tests;
 
 const RESERVED_COLUMNS: &[&str] = &["owner_id", "tenant_id"];
 
