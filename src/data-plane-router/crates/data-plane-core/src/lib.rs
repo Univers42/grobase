@@ -26,6 +26,8 @@ pub mod ports;
 pub mod schema;
 pub mod schema_ddl;
 pub mod transaction;
+pub mod type_family;
+pub mod type_token;
 
 pub use capability::{CostCapabilities, EngineCapabilities, IsolationLevel};
 pub use coercion::{coercion, Coercion};
@@ -52,3 +54,5 @@ pub use schema_ddl::{
     SchemaDdlStatus,
 };
 pub use transaction::{TxBeginRequest, TxSession, TxState};
+pub use type_family::{class, modifier, Family, TypeBits};
+pub use type_token::{tokenize, Declared, TypeArg};
