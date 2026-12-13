@@ -26,10 +26,11 @@
 //! (BEGIN TRAN on one pooled connection) + aggregate + introspection.
 //! `transactions:false` — no cross-request pinned TxHandle (same call as SQLite).
 //!
-//! Split into concern-scoped submodules (pure file reorganization, byte-identical
-//! behavior): [`adapter`] (EngineAdapter + pool/TLS config), [`pool`]
-//! (EnginePool + run_plan/run_batch), [`query`] (plan builders + owner scoping),
-//! [`convert`] (json↔native + type normalize), [`error`] (conflict classify).
+//! Split into concern-scoped submodules: [`adapter`] (EngineAdapter + pool/TLS
+//! config), [`pool`] (EnginePool + run_plan/run_batch), [`schema`] (catalog
+//! introspection), [`contract`] (pure column type contract), [`query`] (plan
+//! builders + owner scoping), [`convert`] (json↔native + type normalize),
+//! [`error`] (conflict classify).
 
 // Shared imports re-exported to the submodules (and the test module) via
 // `use super::*;` — kept `pub(super)` so nothing widens the crate surface.
@@ -50,6 +51,9 @@ pub(super) use std::sync::Arc;
 pub(super) use tiberius::{AuthMethod, ColumnData, Config, ToSql};
 
 mod adapter;
+mod contract;
+#[cfg(test)]
+mod contract_tests;
 mod convert;
 mod dial;
 #[cfg(test)]
@@ -57,6 +61,7 @@ mod dial_tests;
 mod error;
 mod pool;
 mod query;
+mod schema;
 
 const RESERVED_COLUMNS: &[&str] = &["owner_id", "tenant_id"];
 

@@ -15,10 +15,33 @@ fn legacy_column_wire() {
 
 #[test]
 fn embedded_lexicons() {
-    for engine in ["sqlite", "postgresql"] {
+    for engine in ["sqlite", "postgresql", "mssql"] {
         let lex = lexicon(engine).unwrap();
         assert!(!lex.is_empty(), "{engine}");
         assert!(lex.get("NO SUCH TYPE").is_none());
+    }
+}
+
+// TC9: max_bytes is filled only by engines that declare a byte cap; the SQLite and
+// PostgreSQL contracts must serialize byte-for-byte as they did before it existed.
+#[test]
+fn max_bytes_leaves_sqlite_and_postgres_wire_unchanged() {
+    for (engine, declared, wire) in [
+        (
+            "sqlite",
+            "VARCHAR(40)",
+            r#"{"family":"text","max_chars":40}"#,
+        ),
+        (
+            "postgresql",
+            "CHARACTER VARYING(40)",
+            r#"{"family":"text","max_chars":40,"enforced":true}"#,
+        ),
+    ] {
+        let d = tokenize(declared);
+        let lex = lexicon(engine).unwrap();
+        let c = contract_of(lex.get(&d.key).unwrap(), &d);
+        assert_eq!(serde_json::to_string(&c).unwrap(), wire, "{engine}");
     }
 }
 

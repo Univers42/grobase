@@ -28,6 +28,8 @@ pub struct ColumnContract {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_chars: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub precision: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<i32>,
@@ -35,8 +37,9 @@ pub struct ColumnContract {
     pub min: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<String>,
-    /// On this connection the engine rejects a value over max_chars, precision or scale.
-    /// This says nothing about min/max, the range the family can hold exactly in this engine.
+    /// On this connection the engine rejects a value over max_chars, max_bytes, precision or
+    /// scale. This says nothing about min/max, the range the family can hold exactly in this
+    /// engine.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enforced: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
