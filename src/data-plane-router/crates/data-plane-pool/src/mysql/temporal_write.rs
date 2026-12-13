@@ -1,4 +1,15 @@
 //! MySQL/MariaDB temporal write-side guard and parameter resolution.
+//!
+//! Caveat: fraction digits beyond a column's declared precision are sent as given, so the
+//! stored value differs between MySQL and MariaDB for the same request (measured 2026-12-13
+//! through the router with session pinned to UTC on `mysql:8.0` and `mariadb:11.4.7`):
+//! MySQL rounds half up and the carry can move the value to the next second, day, or year
+//! (`23:59:59.6` into `TIME(0)` reads back `24:00:00`, `2024-12-31T23:59:59.6` into
+//! `DATETIME(0)` reads back `2025-01-01T00:00:00`, `2024-12-31T23:59:59.6+00:00` into
+//! `TIMESTAMP(0)` reads back `2025-01-01T00:00:00+00:00`, and 6 fraction digits into a
+//! precision-3 column round to 3). MariaDB truncates instead unless `TIME_ROUND_FRACTIONAL`
+//! is set in `sql_mode` (yielding `23:59:59`, `2024-12-31T23:59:59`, `2024-12-31T23:59:59+00:00`,
+//! and 3 truncated digits). A caller that needs the exact stored value must read the row back.
 
 use super::convert::json_to_mysql_value;
 use super::error::backend;

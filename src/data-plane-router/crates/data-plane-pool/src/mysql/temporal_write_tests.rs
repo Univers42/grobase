@@ -165,3 +165,42 @@ fn f4_resolve_single_param_enforces_timestamp_and_passes_null() {
         .expect("civil into varchar");
     assert_eq!(ok_text, MysqlValue::Bytes(b"2025-03-09T16:45:10".to_vec()));
 }
+
+/// MySQL 8.0 rounds `DATETIME(0)` to `2025-01-01T00:00:00`; MariaDB 11.4 truncates to `2024-12-31T23:59:59`.
+#[test]
+fn tw9_civil_datetime_passes_overlong_fraction_verbatim() {
+    let civil_text = "2024-12-31T23:59:59.6";
+    let civil_val = parse_write_text(civil_text).expect("civil");
+    assert_eq!(
+        temporal_write("datetime", "due_at", civil_text, civil_val),
+        TemporalWrite::Verbatim
+    );
+}
+
+/// MySQL 8.0 rounds `TIMESTAMP(0)` to `2025-01-01T00:00:00+00:00`; MariaDB 11.4 truncates to `2024-12-31T23:59:59+00:00`.
+#[test]
+fn tw9_instant_timestamp_sends_utc_civil_with_fraction_intact() {
+    let instant_text = "2024-12-31T23:59:59.6+00:00";
+    let instant_val = parse_write_text(instant_text).expect("instant");
+    assert_eq!(
+        temporal_write("timestamp", "created_at", instant_text, instant_val),
+        TemporalWrite::Send("2024-12-31 23:59:59.6".to_string())
+    );
+}
+
+/// MySQL 8.0 rounds `TIMESTAMP(0)` to `2025-01-01T00:00:00+00:00`; MariaDB 11.4 truncates to `2024-12-31T23:59:59+00:00`.
+#[test]
+fn tw9_offset_instant_timestamp_sends_same_utc_text_with_fraction_intact() {
+    let utc_text = "2024-12-31T23:59:59.6+00:00";
+    let utc_val = parse_write_text(utc_text).expect("utc instant");
+    let offset_text = "2025-01-01T05:29:59.6+05:30";
+    let offset_val = parse_write_text(offset_text).expect("offset instant");
+    assert_eq!(
+        temporal_write("timestamp", "created_at", offset_text, offset_val),
+        temporal_write("timestamp", "created_at", utc_text, utc_val)
+    );
+    assert_eq!(
+        temporal_write("timestamp", "created_at", offset_text, offset_val),
+        TemporalWrite::Send("2024-12-31 23:59:59.6".to_string())
+    );
+}
