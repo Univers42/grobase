@@ -26,7 +26,11 @@ pub mod ports;
 pub mod schema;
 pub mod schema_ddl;
 pub mod transaction;
+pub mod type_contract;
+#[cfg(test)]
+mod type_contract_tests;
 pub mod type_family;
+pub mod type_lexicon;
 pub mod type_token;
 
 pub use capability::{CostCapabilities, EngineCapabilities, IsolationLevel};

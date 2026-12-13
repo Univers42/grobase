@@ -1195,6 +1195,7 @@ fn infer_dynamo_columns(rows: &[Value]) -> Vec<ColumnSchema> {
                 enum_values: None,
                 references: None,
                 inferred: true,
+                contract: None,
             }
         })
         .collect()

@@ -182,6 +182,7 @@ impl EnginePool for MssqlPool {
                     enum_values: None,
                     references: fks.remove(&(table.to_string(), col.to_string())),
                     inferred: false,
+                    contract: None,
                 });
         }
         Ok(SchemaDescriptor {

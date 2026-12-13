@@ -41,6 +41,9 @@
 
 mod adapter;
 mod columns;
+mod contract;
+#[cfg(test)]
+mod contract_tests;
 mod convert;
 mod error;
 mod exec;

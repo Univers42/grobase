@@ -116,6 +116,7 @@ pub(super) fn jsonschema_to_columns(schema: &Document) -> Vec<ColumnSchema> {
             enum_values,
             references: None,
             inferred: false,
+            contract: None,
         });
     }
     out
@@ -162,6 +163,7 @@ pub(super) fn infer_columns_from_samples(docs: &[Document]) -> Vec<ColumnSchema>
                 enum_values: None,
                 references: None,
                 inferred: true,
+                contract: None,
             }
         })
         .collect()

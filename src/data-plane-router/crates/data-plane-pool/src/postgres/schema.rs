@@ -238,6 +238,7 @@ pub(super) async fn describe_schema(
             enum_values,
             references,
             inferred: false,
+            contract: None,
         });
     }
 

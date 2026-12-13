@@ -80,6 +80,8 @@ pub struct ColumnSchema {
     /// `true` only for sample-based inference (Mongo without a `$jsonSchema`
     /// validator) — the shape is a statistical guess, not a declared contract.
     pub inferred: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<crate::type_contract::ColumnContract>,
 }
 
 /// One table / collection.

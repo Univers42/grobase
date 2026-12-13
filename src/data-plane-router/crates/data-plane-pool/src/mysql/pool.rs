@@ -428,6 +428,7 @@ impl EnginePool for MysqlPool {
                 enum_values,
                 references,
                 inferred: false,
+                contract: None,
             });
         }
 

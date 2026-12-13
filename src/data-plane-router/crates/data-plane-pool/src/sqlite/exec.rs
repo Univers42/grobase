@@ -25,6 +25,7 @@ use rusqlite::{params_from_iter, Connection};
 use serde_json::{Map as JsonMap, Value};
 
 use super::columns::quote_ident;
+use super::contract::{tables as table_facts, TableFacts};
 use super::convert::sql_to_json;
 use super::journal::read_error;
 use super::query::SqlPlan;
@@ -127,28 +128,13 @@ pub(super) fn describe_schema_blocking(
     preserve: bool,
 ) -> DataPlaneResult<SchemaDescriptor> {
     let mut tables: Vec<TableSchema> = Vec::new();
-    for table in table_names(conn, preserve)? {
+    for table in table_facts(conn, preserve)? {
         tables.push(describe_table(conn, table, preserve)?);
     }
     Ok(SchemaDescriptor {
         engine: "sqlite".to_string(),
         tables,
     })
-}
-
-fn table_names(conn: &Connection, preserve: bool) -> DataPlaneResult<Vec<String>> {
-    let backend = read_error(preserve);
-    let mut stmt = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-        .map_err(backend)?;
-    let names = stmt
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(backend)?;
-    if preserve {
-        names.collect::<rusqlite::Result<_>>().map_err(backend)
-    } else {
-        Ok(names.filter_map(Result::ok).collect())
-    }
 }
 
 type ColumnInfo = (String, String, bool, Option<String>, i64);
@@ -165,25 +151,29 @@ fn column_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<ColumnInfo> {
 
 fn describe_table(
     conn: &Connection,
-    table: String,
+    table: TableFacts,
     preserve: bool,
 ) -> DataPlaneResult<TableSchema> {
     let backend = read_error(preserve);
     let mut columns: Vec<ColumnSchema> = Vec::new();
     let mut primary_key: Vec<(i64, String)> = Vec::new();
-    let mut fks = foreign_keys_of(conn, &table, preserve)?;
+    let mut fks = foreign_keys_of(conn, &table.name, preserve)?;
     let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info({})", quote_ident(&table)?))
+        .prepare(&format!("PRAGMA table_info({})", quote_ident(&table.name)?))
         .map_err(backend)?;
     let rows = stmt.query_map([], column_info).map_err(backend)?;
-    for r in rows {
-        let (name, native, nullable, default, pk) = r.map_err(backend)?;
+    let info = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(backend)?;
+    let single_pk = info.iter().filter(|col| col.4 > 0).count() == 1;
+    for (name, native, nullable, default, pk) in info {
         if pk > 0 {
             primary_key.push((pk, name.clone()));
         }
         let normalized = normalize_sqlite_type(&native);
         let references = fks.remove(&name);
         columns.push(ColumnSchema {
+            contract: Some(table.contract(&native, single_pk && pk > 0)),
             name,
             native_type: native,
             normalized_type: normalized,
@@ -197,7 +187,7 @@ fn describe_table(
     primary_key.sort_by_key(|(rank, _)| *rank);
     Ok(TableSchema {
         read_only: false,
-        name: table,
+        name: table.name,
         primary_key: primary_key.into_iter().map(|(_, n)| n).collect(),
         columns,
     })
