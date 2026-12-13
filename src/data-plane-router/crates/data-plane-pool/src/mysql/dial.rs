@@ -178,6 +178,10 @@ pub(super) fn pinned_opts(opts: &Opts, ips: &[IpAddr]) -> Opts {
 }
 
 /// Build pool options with the session time zone pinned to UTC.
+///
+/// CLIENT_FOUND_ROWS makes UPDATE and DELETE report the rows their filter
+/// matched in affected_rows. Otherwise writing the current value returns
+/// zero on MySQL and callers mistake an existing row for a missing one.
 pub(super) fn build_pool_opts(
     base_opts: Opts,
     pool_opts: PoolOpts,
@@ -191,6 +195,7 @@ pub(super) fn build_pool_opts(
     // Caveat: pinning the session to UTC also changes NOW()/CURRENT_TIMESTAMP stored into a
     // DATETIME by this connection: it is UTC, not the server's local time. TIMESTAMP is unaffected.
     OptsBuilder::from_opts(base_opts)
+        .client_found_rows(true)
         .pool_opts(pool_opts)
         .ssl_opts(ssl_opts)
         .init(init)

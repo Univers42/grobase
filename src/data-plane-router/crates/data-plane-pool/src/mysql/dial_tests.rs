@@ -29,6 +29,18 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+#[test]
+fn mysql_pool_counts_matched_rows_even_after_pinning() {
+    for url in [
+        "mysql://db.example/db",
+        "mysql://db.example/db?client_found_rows=false",
+    ] {
+        let pool = super::dial::build_pool_opts(opts(url), mysql_async::PoolOpts::default(), None);
+        assert!(pool.client_found_rows());
+        assert!(pinned_opts(&pool, &[IpAddr::from([192, 0, 2, 1])]).client_found_rows());
+    }
+}
+
 fn mount(id: &str, inline: Option<String>) -> DatabaseMount {
     DatabaseMount {
         id: id.into(),
