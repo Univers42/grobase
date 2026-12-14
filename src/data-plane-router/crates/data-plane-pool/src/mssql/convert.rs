@@ -43,9 +43,6 @@ pub(super) fn row_to_json(row: tiberius::Row) -> Value {
     Value::Object(obj)
 }
 
-// ponytail: irreducible value-conversion match — one arm per `tiberius::ColumnData`
-//   variant exercised by the safe CRUD surface; the catch-all stringifies the
-//   rest. Nothing to factor out.
 pub(super) fn column_data_to_json(cell: ColumnData<'static>) -> Value {
     match cell {
         ColumnData::U8(v) => v.map_or(Value::Null, |x| Value::Number(x.into())),
@@ -67,9 +64,9 @@ pub(super) fn column_data_to_json(cell: ColumnData<'static>) -> Value {
         | ColumnData::DateTime(_)
         | ColumnData::DateTime2(_)
         | ColumnData::DateTimeOffset(_)) => super::temporal::column_to_json(cell),
-        // Remaining variants (xml, …) aren't exercised by the safe CRUD surface;
-        // map them to a stringified form rather than failing.
-        _ => unsupported_column_value(),
+        ColumnData::Xml(v) => v.map_or(Value::Null, |xml| {
+            Value::String(xml.into_owned().into_string())
+        }),
     }
 }
 

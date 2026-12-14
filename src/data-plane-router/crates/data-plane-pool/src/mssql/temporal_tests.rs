@@ -111,9 +111,12 @@ fn s1_s3_datetimeoffset_reads_utc_instant_and_null() {
 }
 
 #[test]
-fn s4_unhandled_column_variant_keeps_placeholder() {
+fn xml_preserves_text_and_null() {
+    let text = "<root>α &amp; β</root>";
+    let xml = tiberius::xml::XmlData::new(text);
     assert_eq!(
-        column_data_to_json(ColumnData::Xml(None)),
-        Value::String("<unsupported-column-type>".into())
+        column_data_to_json(ColumnData::Xml(Some(std::borrow::Cow::Owned(xml)))),
+        Value::String(text.into())
     );
+    assert_eq!(column_data_to_json(ColumnData::Xml(None)), Value::Null);
 }
