@@ -50,6 +50,17 @@ pub(super) use std::collections::BTreeMap;
 pub(super) use std::sync::Arc;
 pub(super) use tiberius::{AuthMethod, ColumnData, Config, ToSql};
 
+#[cfg(panic = "unwind")]
+#[macro_use]
+mod panic_guard;
+
+#[cfg(panic = "abort")]
+macro_rules! guarded {
+    ($conn:expr, $catalog:expr, $table:expr, $query:expr $(,)?) => {
+        $query.await
+    };
+}
+
 mod adapter;
 mod contract;
 #[cfg(test)]
@@ -60,6 +71,8 @@ mod dial;
 mod dial_tests;
 mod error;
 mod mutations;
+#[cfg(all(test, panic = "unwind"))]
+mod panic_guard_tests;
 mod pool;
 mod prepared;
 mod query;

@@ -187,3 +187,9 @@ These layer onto every served request; all default OFF for byte-parity.
 | `ratelimit-redis` | yes | Authoritative cross-replica rate limiting + B1b/honor-set Redis (`redis-rl`, the `redis` crate renamed to avoid the `redis` engine-feature collision); runtime-selected, fail-open |
 | `nano` | no | Nano edition: embedded SQLite + local key store (`rusqlite`) + `uuid/v4` + `futures` (SSE) |
 | `one` | no | binocle-one: `nano` + `argon2` + `jsonwebtoken` + `lettre` + `hmac` + `sha1` + `image` + `axum/multipart` |
+
+**SQL Server panic handling.** Server builds with `panic = "unwind"` report the
+mount and unsupported column type, discard the connection and invalidate cached
+column metadata. The nano profile uses `panic = "abort"` and compiles without
+the handler. With MSSQL enabled, a raw SELECT of a CLR/UDT/sql_variant column aborts a nano router.
+Omit those columns or cast them to supported types in SQL.

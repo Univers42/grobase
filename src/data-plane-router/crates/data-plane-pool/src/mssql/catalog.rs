@@ -85,6 +85,14 @@ impl Catalog {
         conn: &mut Connection<'_>,
         table: &str,
     ) -> DataPlaneResult<Arc<[Column]>> {
+        guarded!(conn, self, Some(table), self.inspect(conn, table))
+    }
+
+    async fn inspect(
+        &self,
+        conn: &mut Connection<'_>,
+        table: &str,
+    ) -> DataPlaneResult<Arc<[Column]>> {
         let target = quote_ident(table)?;
         let rows = conn
             .query(COLUMNS, &[&target])

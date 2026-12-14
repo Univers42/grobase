@@ -36,10 +36,17 @@ use tiberius::Config;
 use tokio::net::TcpStream;
 use tokio_util::compat::TokioAsyncWriteCompatExt;
 
+#[cfg(panic = "unwind")]
+type Pooled = super::panic_guard::Client<Client>;
+#[cfg(panic = "abort")]
+type Pooled = Client;
+
 pub(super) type TcpDial = fn(SocketAddr) -> BoxFuture<'static, io::Result<TcpStream>>;
 
 /// `guard: None` (off, or a Platform DSN) is bb8-tiberius, untouched.
 pub(super) struct DialManager {
+    #[cfg(panic = "unwind")]
+    pub(super) mount: std::sync::Arc<str>,
     inner: ConnectionManager,
     config: Config,
     guard: Option<Guard>,
@@ -53,6 +60,8 @@ pub(super) struct Guard {
 impl DialManager {
     pub(super) fn new(config: Config, scope: Option<DialScope>) -> Self {
         Self {
+            #[cfg(panic = "unwind")]
+            mount: Default::default(),
             inner: ConnectionManager::new(config.clone()),
             config,
             guard: scope.map(|scope| Guard {
@@ -77,21 +86,28 @@ impl DialManager {
 
 #[async_trait]
 impl bb8::ManageConnection for DialManager {
-    type Connection = Client;
+    type Connection = Pooled;
     type Error = Error;
 
-    async fn connect(&self) -> Result<Client, Error> {
-        match &self.guard {
+    async fn connect(&self) -> Result<Pooled, Error> {
+        let client = match &self.guard {
             None => self.inner.connect().await,
             Some(guard) => guard.connect(self.config.clone(), tds_connect).await,
-        }
+        }?;
+        #[cfg(panic = "unwind")]
+        let client = Pooled::new(client, self.mount.clone());
+        Ok(client)
     }
 
-    async fn is_valid(&self, conn: &mut Client) -> Result<(), Error> {
+    async fn is_valid(&self, conn: &mut Pooled) -> Result<(), Error> {
         self.inner.is_valid(conn).await
     }
 
-    fn has_broken(&self, conn: &mut Client) -> bool {
+    fn has_broken(&self, conn: &mut Pooled) -> bool {
+        #[cfg(panic = "unwind")]
+        if conn.has_broken() {
+            return true;
+        }
         self.inner.has_broken(conn)
     }
 }

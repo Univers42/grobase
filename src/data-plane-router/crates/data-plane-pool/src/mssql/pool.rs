@@ -96,7 +96,12 @@ impl EnginePool for MssqlPool {
 
         let plan = self.prepare(&operation, owner.as_deref()).await?;
         let mut conn = self.conn().await?;
-        self.run_prepared(&mut conn, &plan).await
+        guarded!(
+            conn,
+            &self.catalog,
+            Some(&operation.resource),
+            self.run_prepared(&mut conn, &plan)
+        )
     }
 
     async fn begin(&self, _request: TxBeginRequest) -> DataPlaneResult<Box<dyn TxHandle>> {
@@ -128,7 +133,7 @@ impl EnginePool for MssqlPool {
             write_guard: None,
         };
         let mut conn = self.conn().await?;
-        run_plan(&mut conn, &plan).await
+        guarded!(conn, &self.catalog, None, run_plan(&mut conn, &plan))
     }
 
     async fn describe_schema(
@@ -138,13 +143,27 @@ impl EnginePool for MssqlPool {
         self.check_tenant(&identity)?;
         let mut conn = self.conn().await?;
         self.catalog.clear().await;
-        super::schema::describe_schema(&mut conn).await
+        guarded!(
+            conn,
+            &self.catalog,
+            None,
+            super::schema::describe_schema(&mut conn)
+        )
     }
 
     async fn probe(&self) -> DataPlaneResult<EngineProbe> {
         let mut conn = self.pool.get().await.map_err(|_| DataPlaneError::Backend {
             message: "probe: pool checkout failed".into(),
         })?;
+        guarded!(conn, &self.catalog, None, self.probe_version(&mut conn))
+    }
+}
+
+impl MssqlPool {
+    async fn probe_version(
+        &self,
+        conn: &mut super::catalog::Connection<'_>,
+    ) -> DataPlaneResult<EngineProbe> {
         let server_version = match conn
             .simple_query("SELECT CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(32))")
             .await
@@ -173,10 +192,23 @@ impl MssqlPool {
     /// nothing persisted (matches the BatchSummary `atomic:true` contract).
     async fn run_batch(&self, plans: Vec<Prepared<'_>>) -> DataPlaneResult<DataResult> {
         let mut conn = self.conn().await?;
+        guarded!(
+            conn,
+            &self.catalog,
+            None,
+            self.transaction(&mut conn, plans)
+        )
+    }
+
+    async fn transaction(
+        &self,
+        conn: &mut super::catalog::Connection<'_>,
+        plans: Vec<Prepared<'_>>,
+    ) -> DataPlaneResult<DataResult> {
         conn.simple_query("BEGIN TRAN").await.map_err(backend)?;
         let mut items: Vec<BatchItemOutcome> = Vec::with_capacity(plans.len());
         for (idx, plan) in plans.iter().enumerate() {
-            match self.run_prepared(&mut conn, plan).await {
+            match self.run_prepared(conn, plan).await {
                 Ok(res) => items.push(BatchItemOutcome {
                     index: idx as u32,
                     status: BatchItemStatus::Ok,
@@ -184,6 +216,10 @@ impl MssqlPool {
                     error: None,
                 }),
                 Err(e) => {
+                    #[cfg(panic = "unwind")]
+                    if conn.has_broken() {
+                        return Err(e);
+                    }
                     let _ = conn.simple_query("ROLLBACK").await;
                     return Err(DataPlaneError::prefix_message(
                         &format!("batch item {idx}: "),

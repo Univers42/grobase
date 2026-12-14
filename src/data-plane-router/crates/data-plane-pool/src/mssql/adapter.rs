@@ -63,6 +63,12 @@ impl EngineAdapter for MssqlEngineAdapter {
         let (config, tls) = mssql_config(&resolved.dsn)?;
         let scope = DialScope::for_mount(self.dial_guard, "mssql", &mount, resolved.provenance);
         let manager = DialManager::new(config, scope);
+        #[cfg(panic = "unwind")]
+        let manager = {
+            let mut manager = manager;
+            manager.mount = mount.id.as_str().into();
+            manager
+        };
         manager.precheck().await?;
         let pool = Pool::builder()
             .max_size(mount.pool_policy.max.max(1))
