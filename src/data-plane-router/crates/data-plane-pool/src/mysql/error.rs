@@ -15,17 +15,25 @@
 
 use super::*;
 
-pub(super) fn backend<E: std::fmt::Display>(e: E) -> DataPlaneError {
-    classify_mysql_error(format!("mysql backend: {e}"), false)
+pub(super) fn backend<E: std::fmt::Display + 'static>(e: E) -> DataPlaneError {
+    classify_backend(e, false)
 }
 
-/// DDL-path variant of [`backend`]: additionally maps the "existing data is
-/// incompatible with the new type" server errors raised by `MODIFY COLUMN`
-/// — 1265 "Data truncated", 1366 "Incorrect <type> value", 1292 "Truncated
-/// incorrect <type> value" — to a 409 Conflict. Scoped to the DDL path only
-/// (additive): the query path keeps [`backend`]'s existing mapping.
-pub(super) fn ddl_backend<E: std::fmt::Display>(e: E) -> DataPlaneError {
-    classify_mysql_error(format!("mysql backend: {e}"), true)
+pub(super) fn ddl_backend<E: std::fmt::Display + 'static>(e: E) -> DataPlaneError {
+    classify_backend(e, true)
+}
+
+/// Data exceptions and integrity violations cannot be fixed by retrying the same write.
+fn classify_backend(error: impl std::fmt::Display + 'static, ddl: bool) -> DataPlaneError {
+    let message = format!("mysql backend: {error}");
+    if let Some(mysql_async::Error::Server(server)) =
+        (&error as &dyn std::any::Any).downcast_ref::<mysql_async::Error>()
+    {
+        if server.state.starts_with("22") || server.state.starts_with("23") {
+            return DataPlaneError::Conflict { message };
+        }
+    }
+    classify_mysql_error(message, ddl)
 }
 
 /// Best-effort integrity-violation detection from the server message (the
@@ -67,4 +75,54 @@ pub(super) fn classify_mysql_error(message: String, ddl: bool) -> DataPlaneError
         }
     }
     DataPlaneError::Backend { message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server_error(code: u16, state: &str, message: &str) -> mysql_async::Error {
+        mysql_async::Error::Server(mysql_async::ServerError {
+            code,
+            state: state.into(),
+            message: message.into(),
+        })
+    }
+
+    #[test]
+    fn rejected_column_values_conflict_on_both_paths() {
+        for (code, state, message) in [
+            (1406, "22001", "Data too long for column 'ch' at row 1"),
+            (1406, "22001", "Data too long for column 'bin'"),
+            (1406, "22001", "Data too long for column 'b8'"),
+            (1406, "22001", "Data too long for column 'b1'"),
+            (
+                1416,
+                "22003",
+                "Cannot get geometry object from data you send to the GEOMETRY field",
+            ),
+            (3140, "22032", "Invalid JSON text"),
+            (4025, "23000", "CONSTRAINT json_col failed"),
+        ] {
+            for classify in [backend, ddl_backend] {
+                let error = classify(server_error(code, state, message));
+                assert!(
+                    matches!(error, DataPlaneError::Conflict { .. }),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unrelated_server_errors_stay_backend_on_both_paths() {
+        for classify in [backend, ddl_backend] {
+            for error in [
+                server_error(1205, "40001", "Lock wait timeout"),
+                server_error(2013, "HY000", "Lost connection (22001)"),
+            ] {
+                assert!(matches!(classify(error), DataPlaneError::Backend { .. }));
+            }
+        }
+    }
 }
