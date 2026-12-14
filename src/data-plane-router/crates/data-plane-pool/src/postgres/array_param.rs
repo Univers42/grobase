@@ -164,6 +164,14 @@ mod tests {
     }
 
     #[test]
+    fn refuses_money_array() {
+        assert_eq!(
+            encode(json!(["$1.00"]), &Type::MONEY_ARRAY).unwrap_err(),
+            "array element type money is not writable; cast the column to text[] or write it with SQL"
+        );
+    }
+
+    #[test]
     fn refuses_oid_array() {
         assert_eq!(
             encode(json!([1]), &Type::OID_ARRAY).unwrap_err(),

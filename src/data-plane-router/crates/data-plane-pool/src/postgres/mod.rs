@@ -60,6 +60,7 @@ mod row_tests;
 mod schema;
 mod search;
 mod sslmode;
+mod text_wire;
 mod timetz;
 mod tx;
 

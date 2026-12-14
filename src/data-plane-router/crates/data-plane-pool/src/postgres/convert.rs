@@ -14,27 +14,27 @@
 //! classifier that maps `tokio_postgres` failures to the platform's
 //! `DataPlaneError` taxonomy.
 
-use super::BoxedParam;
+use super::{text_wire, BoxedParam};
 use bytes::BytesMut;
 use data_plane_core::DataPlaneError;
 use serde_json::Value;
 use std::borrow::Cow;
-use tokio_postgres::types::{to_sql_checked, IsNull, Kind, ToSql, Type};
+use tokio_postgres::types::{to_sql_checked, Format, IsNull, Kind, ToSql, Type};
+
+#[path = "value_fault.rs"]
+mod value_fault;
 
 // ponytail: this 58-line classifier is one match over SQLSTATE prefixes + a
 // client-side bind fallback — irreducible data (every arm is a distinct
 // error→status contract). Splitting it would scatter the taxonomy.
 pub(super) fn backend(e: &tokio_postgres::Error) -> DataPlaneError {
-    // SQLSTATE class 23 = integrity constraint violation (unique/PK, foreign key,
-    // not-null, check) and class 22 = data exception (invalid enum/date text,
-    // numeric overflow, …). Both are the caller's fault — their VALUES don't
-    // fit the schema — so they map to 409 Conflict, not an engine 5xx (a 5xx
-    // makes outbox clients retry a write that can never succeed). Use the DB
-    // error's own message (the top-level Display is just "db error") so the
-    // client learns *what* conflicted.
+    // PostgreSQL 16 raised 54000 for a 1.2 MB tsvector and uses it for
+    // oversized index rows too. Like data and constraint errors (22/23),
+    // these writes cannot succeed on retry. Return 409 with the DB detail
+    // so outbox clients can report the offending value instead of retrying.
     if let Some(db) = e.as_db_error() {
         let code = db.code().code();
-        if code.starts_with("23") || code.starts_with("22") {
+        if value_fault::is_value_fault(code) {
             return DataPlaneError::Conflict {
                 message: db.message().to_string(),
             };
@@ -99,17 +99,21 @@ pub(super) fn json_param(value: &Value) -> BoxedParam {
 /// "every JSON integer is an `i64`" binding could not serialize into `int2`/
 /// `int4` columns (`error serializing parameter`); this adapts instead.
 ///
-/// `accepts` returns `true` for every type: we adapt inside `to_sql`. A genuine
-/// mismatch (a JSON string for an `int4`/`bytea` column, a number for `numeric`)
-/// is rejected by the inner `to_sql_checked` delegation as a `WrongType`
-/// serialization error — never written as garbage bytes. That error currently
-/// surfaces as a `Backend` (502); reclassifying serialization failures as
-/// `InvalidRequest` (400), and adding real `numeric`/array support, is the
-/// shared value-coercion follow-up tracked in product-plan doc 02.
+/// `accepts` returns true because we adapt inside `to_sql`. The checked fallback
+/// rejects mismatches such as a string for `int4` with `WrongType` before sending
+/// incompatible bytes. Local serialization failures surface as `Conflict` (409).
 #[derive(Debug)]
 pub(super) struct JsonParam<'a>(pub(super) Cow<'a, Value>);
 
 impl ToSql for JsonParam<'_> {
+    fn encode_format(&self, ty: &Type) -> Format {
+        if text_wire::text_wire_eligible(&self.0, ty) {
+            Format::Text
+        } else {
+            Format::Binary
+        }
+    }
+
     fn to_sql(
         &self,
         ty: &Type,
@@ -150,6 +154,9 @@ impl ToSql for JsonParam<'_> {
                 // delegate, which rejects a true mismatch rather than corrupt it.
                 _ => self.0.to_sql_checked(ty, out),
             },
+            Value::String(input) if text_wire::text_wire_eligible(&self.0, ty) => {
+                text_wire::write(input, out)
+            }
             Value::String(s) => match *ty {
                 // A 64-bit key past 2^53 arrives as its digit string (a JS
                 // number would round it); numeric keeps every decimal digit.
