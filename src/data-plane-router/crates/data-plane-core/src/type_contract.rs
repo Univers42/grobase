@@ -51,6 +51,19 @@ pub struct ColumnContract {
     /// The router binds a JSON string to this column as the engine's text input form; the engine validates it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_input: bool,
+    /// Present in the descriptor but omitted from row objects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto: Option<Auto>,
+}
+
+#[test]
+fn unreadable_is_opt_in() {
+    let old = r#"{"family":"unknown"}"#;
+    let mut contract: ColumnContract = serde_json::from_str(old).unwrap();
+    assert!(!contract.unreadable);
+    assert_eq!(serde_json::to_string(&contract).unwrap(), old);
+    contract.unreadable = true;
+    assert_eq!(serde_json::to_value(contract).unwrap()["unreadable"], true);
 }

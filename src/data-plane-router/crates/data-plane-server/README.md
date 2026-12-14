@@ -131,6 +131,8 @@ A data request entering the **default (full-router)** build flows like this:
 **Key types:** `NanoState` (the `AppState.nano` field: `keys: KeyStore`, `mounts: HashMap<String, ResolvedMount>`, `events: broadcast::Sender<MutationEvent>`), `KeyStore` (SQLite `nano_keys` table at `<data_dir>/nano_meta.db`), `KeyInfo`, `NanoMountSpec`, `MutationEvent`, `Topic`. Constants `NANO_TENANT="local"`, `VALID_SCOPES=["admin","read","write"]`.
 **Key functions:** `run(config)` (the nano boot entrypoint: resolves `NANO_DATA_DIR`, attaches `NanoState`, spawns the reaper, serves), `NanoState::{open, load_mounts, verify_headers, resolve_mount, publish_mutation}`, `KeyStore::{mint, verify, list, revoke}`, `authorize`, and `router`/`routes`.
 **Routes:** reuses `GET /v1/health`, `GET /v1/capabilities`, and the `POST /data/v1/{query,schema,schema/ddl,graph,graph/overview}` surface, plus `GET /nano/v1/info`, `POST /nano/v1/keys`, `GET /nano/v1/keys`, `DELETE /nano/v1/keys/:id`, `POST /nano/v1/raw`, and `GET /nano/v1/realtime` (SSE, topic + owner filtered). The trusted-envelope `/v1/query` family is deliberately NOT mounted (no query-router to trust).
+
+Warning for `/nano/v1/raw` — a raw SELECT of a CLR/UDT or sql_variant column aborts a nano (panic = abort) router.
 **How it connects:** `NanoState` short-circuits `routes::bypass_verify`/`resolve_bypass_mount`; committed mutations fan out to the SSE bus via `publish_mutation`. The `one` edition merges `nano::routes()` on top of its own.
 
 ### `src/one*.rs` (feature `one`) — the **one** edition ("our PocketBase")

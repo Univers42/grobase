@@ -13,14 +13,16 @@
 //! The pooled SQL Server connection set ([`MssqlPool`]) plus plan execution
 //! (`run_plan`) and the atomic batch (`run_batch`) — the `EnginePool` surface.
 
-use super::convert::{json_to_param, row_to_json};
+use super::convert::json_to_param;
 use super::dial::DialManager;
 use super::error::backend;
-use super::query::{build_plan, owner_of, SqlPlan, P};
+use super::query::{owner_of, SqlPlan, P};
 use super::*;
 use data_plane_core::{normalise_version, EngineProbe, TlsPosture};
 
+use super::prepared::Prepared;
 pub struct MssqlPool {
+    pub(super) catalog: super::catalog::Catalog,
     // Fields are `pub(super)` so the sibling `adapter` module can construct the
     // pool in `open_pool` (module-private would not cross the submodule split).
     pub(super) mount_id: String,
@@ -55,7 +57,7 @@ impl MssqlPool {
         self.owner_scoped.then(|| owner_of(identity))
     }
 
-    async fn conn(&self) -> DataPlaneResult<bb8::PooledConnection<'_, DialManager>> {
+    pub(super) async fn conn(&self) -> DataPlaneResult<bb8::PooledConnection<'_, DialManager>> {
         self.pool.get().await.map_err(|e| DataPlaneError::Backend {
             message: format!("mssql checkout failed: {e}"),
         })
@@ -85,16 +87,16 @@ impl EnginePool for MssqlPool {
             let items = operation
                 .batch_items()
                 .map_err(|message| DataPlaneError::InvalidRequest { message })?;
-            let mut plans: Vec<SqlPlan> = Vec::with_capacity(items.len());
+            let mut plans: Vec<Prepared<'_>> = Vec::with_capacity(items.len());
             for sub in &items {
-                plans.push(build_plan(sub, owner.as_deref())?);
+                plans.push(self.prepare(sub, owner.as_deref()).await?);
             }
             return self.run_batch(plans).await;
         }
 
-        let plan = build_plan(&operation, owner.as_deref())?;
+        let plan = self.prepare(&operation, owner.as_deref()).await?;
         let mut conn = self.conn().await?;
-        run_plan(&mut conn, &plan).await
+        self.run_prepared(&mut conn, &plan).await
     }
 
     async fn begin(&self, _request: TxBeginRequest) -> DataPlaneResult<Box<dyn TxHandle>> {
@@ -135,6 +137,7 @@ impl EnginePool for MssqlPool {
     ) -> DataPlaneResult<SchemaDescriptor> {
         self.check_tenant(&identity)?;
         let mut conn = self.conn().await?;
+        self.catalog.clear().await;
         super::schema::describe_schema(&mut conn).await
     }
 
@@ -168,12 +171,12 @@ impl MssqlPool {
     /// Atomic batch: BEGIN TRAN on ONE pooled connection, run every item, COMMIT.
     /// A failure rolls back and surfaces an error so `execute` returns Err —
     /// nothing persisted (matches the BatchSummary `atomic:true` contract).
-    async fn run_batch(&self, plans: Vec<SqlPlan>) -> DataPlaneResult<DataResult> {
+    async fn run_batch(&self, plans: Vec<Prepared<'_>>) -> DataPlaneResult<DataResult> {
         let mut conn = self.conn().await?;
         conn.simple_query("BEGIN TRAN").await.map_err(backend)?;
         let mut items: Vec<BatchItemOutcome> = Vec::with_capacity(plans.len());
         for (idx, plan) in plans.iter().enumerate() {
-            match run_plan(&mut conn, plan).await {
+            match self.run_prepared(&mut conn, plan).await {
                 Ok(res) => items.push(BatchItemOutcome {
                     index: idx as u32,
                     status: BatchItemStatus::Ok,
@@ -206,26 +209,17 @@ impl MssqlPool {
     }
 }
 
-async fn run_plan(
+pub(super) async fn run_plan(
     conn: &mut bb8::PooledConnection<'_, DialManager>,
     plan: &SqlPlan,
 ) -> DataPlaneResult<DataResult> {
     if let Some(guard) = &plan.write_guard {
         super::temporal_write::verify_write(conn, guard).await?;
     }
-    let refs: Vec<&dyn ToSql> = plan.params.iter().map(|p| p as &dyn ToSql).collect();
     if plan.returns_rows {
-        let rows = conn
-            .query(&plan.sql, &refs)
-            .await
-            .map_err(backend)?
-            .into_first_result()
-            .await
-            .map_err(backend)?;
-        let data: Vec<Value> = rows.into_iter().map(row_to_json).collect();
-        let affected = data.len() as u64;
-        Ok(DataResult::new(data, affected))
+        super::prepared::read(conn, plan).await.map_err(backend)
     } else {
+        let refs: Vec<&dyn ToSql> = plan.params.iter().map(|p| p as &dyn ToSql).collect();
         let result = conn.execute(&plan.sql, &refs).await.map_err(backend)?;
         let affected: u64 = result.rows_affected().iter().sum();
         Ok(DataResult::new(vec![], affected))

@@ -85,3 +85,28 @@ pub(super) fn contract(facts: &MssqlColumnFacts<'_>) -> ColumnContract {
     }
     c
 }
+
+pub(super) fn describe(
+    facts: &MssqlColumnFacts<'_>,
+    class: super::type_class::Class,
+) -> (super::NormalizedType, ColumnContract) {
+    use super::{type_class::Class, NormalizedType};
+    let (normalized, family) = match class {
+        Class::Plain => {
+            return (
+                super::convert::normalize_mssql_type(facts.data_type),
+                contract(facts),
+            )
+        }
+        Class::SpatialText => (NormalizedType::Geometry, Family::Geometry),
+        Class::HierarchyPath | Class::Excluded => (NormalizedType::Unknown, Family::Unknown),
+    };
+    (
+        normalized,
+        ColumnContract {
+            family,
+            unreadable: class == Class::Excluded,
+            ..Default::default()
+        },
+    )
+}

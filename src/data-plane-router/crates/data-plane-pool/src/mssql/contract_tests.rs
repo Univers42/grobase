@@ -257,3 +257,36 @@ fn mssql_identity_sets_identity_always_and_non_identity_omits_auto() {
     let json = serde_json::to_string(&contract(&plain)).unwrap();
     assert!(!json.contains("\"auto\""), "{json}");
 }
+
+#[test]
+fn plain_schema_golden() {
+    let facts = MssqlColumnFacts {
+        data_type: "int",
+        octets: None,
+        num_precision: Some(10),
+        num_scale: Some(0),
+        is_identity: false,
+        ansi_warnings: true,
+    };
+    let (normalized_type, descriptor) =
+        super::contract::describe(&facts, super::type_class::Class::Plain);
+    let column = super::ColumnSchema {
+        name: "id".into(),
+        native_type: "int".into(),
+        normalized_type,
+        nullable: false,
+        default: None,
+        enum_values: None,
+        references: None,
+        inferred: false,
+        contract: Some(descriptor),
+    };
+    let schema = super::schema::descriptor(
+        std::collections::BTreeMap::from([("t".into(), vec![column])]),
+        &[],
+    );
+    assert_eq!(
+        serde_json::to_string(&schema).unwrap(),
+        r#"{"engine":"mssql","tables":[{"name":"t","primary_key":[],"columns":[{"name":"id","native_type":"int","normalized_type":"integer","nullable":false,"default":null,"enum_values":null,"references":null,"inferred":false,"contract":{"family":"integer","min":"-2147483648","max":"2147483647"}}]}]}"#
+    );
+}

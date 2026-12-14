@@ -73,6 +73,7 @@ impl EngineAdapter for MssqlEngineAdapter {
                 message: format!("mssql pool build failed: {e}"),
             })?;
         Ok(Box::new(MssqlPool {
+            catalog: Default::default(),
             mount_id: mount.id.clone(),
             tenant_id: mount.tenant_id.clone(),
             owner_scoped: mount.isolation().owner_scoped(),

@@ -3,10 +3,10 @@
 //! reads (columns, primary keys, foreign keys) joined in memory, plus one
 //! session-property read for the contract's `enforced` flag.
 
-use super::contract::{contract, MssqlColumnFacts};
-use super::convert::normalize_mssql_type;
+use super::contract::{describe, MssqlColumnFacts};
 use super::dial::DialManager;
 use super::error::backend;
+use super::type_class::Class;
 use super::*;
 
 // Caveat: tables match by bare name across schemas — two schemas holding a
@@ -16,16 +16,7 @@ pub(super) async fn describe_schema(
 ) -> DataPlaneResult<SchemaDescriptor> {
     let ansi_warnings = read_ansi_warnings(conn).await;
     let rows = conn
-        .query(
-            "SELECT t.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE, \
-             c.CHARACTER_OCTET_LENGTH, c.NUMERIC_PRECISION, c.NUMERIC_SCALE, \
-             COLUMNPROPERTY(OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME)), c.COLUMN_NAME, 'IsIdentity') \
-             FROM INFORMATION_SCHEMA.TABLES t \
-             JOIN INFORMATION_SCHEMA.COLUMNS c ON c.TABLE_NAME = t.TABLE_NAME \
-             WHERE t.TABLE_TYPE = 'BASE TABLE' \
-             ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION",
-            &[],
-        )
+        .query(DESCRIBE_SQL, &[])
         .await
         .map_err(backend)?
         .into_first_result()
@@ -47,48 +38,97 @@ pub(super) async fn describe_schema(
     for row in rows {
         let table: &str = row.get(0).unwrap_or("");
         let col: &str = row.get(1).unwrap_or("");
-        let native: &str = row.get(2).unwrap_or("");
-        let nullable: &str = row.get(3).unwrap_or("YES");
-        // A NULL or a decode mismatch is None, never a panic.
-        let facts = MssqlColumnFacts {
-            data_type: native,
-            octets: row.try_get::<i32, _>(4).ok().flatten(),
-            num_precision: row.try_get::<u8, _>(5).ok().flatten(),
-            num_scale: row.try_get::<i32, _>(6).ok().flatten(),
-            is_identity: row.try_get::<i32, _>(7).ok().flatten() == Some(1),
+        let references = fks.remove(&(table.to_string(), col.to_string()));
+        tables.entry(table.to_string()).or_default().push(column(
+            &row,
+            col,
+            references,
             ansi_warnings,
-        };
-        tables
-            .entry(table.to_string())
-            .or_default()
-            .push(ColumnSchema {
-                name: col.to_string(),
-                native_type: native.to_string(),
-                normalized_type: normalize_mssql_type(native),
-                nullable: nullable.eq_ignore_ascii_case("YES"),
-                default: None,
-                enum_values: None,
-                references: fks.remove(&(table.to_string(), col.to_string())),
-                inferred: false,
-                contract: Some(contract(&facts)),
-            });
+        )?);
     }
-    Ok(SchemaDescriptor {
+    Ok(descriptor(tables, &pks))
+}
+
+const DESCRIBE_SQL: &str = "SELECT t.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE, \
+             c.CHARACTER_OCTET_LENGTH, c.NUMERIC_PRECISION, c.NUMERIC_SCALE, \
+             COLUMNPROPERTY(OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME)), c.COLUMN_NAME, 'IsIdentity'), \
+             sc.user_type_id, sc.system_type_id, \
+             CAST(COALESCE(st.is_assembly_type, CASE WHEN sc.system_type_id = 240 THEN 1 ELSE 0 END) AS bit), \
+             COALESCE(st.name, TYPE_NAME(sc.system_type_id)) \
+             FROM INFORMATION_SCHEMA.TABLES t \
+             JOIN INFORMATION_SCHEMA.COLUMNS c ON c.TABLE_NAME = t.TABLE_NAME \
+             JOIN sys.columns sc ON sc.object_id = OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME)) AND sc.name = c.COLUMN_NAME \
+             LEFT JOIN sys.types st ON st.user_type_id = sc.user_type_id \
+             WHERE t.TABLE_TYPE = 'BASE TABLE' \
+             ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION";
+
+#[cfg(test)]
+#[test]
+fn schema_hidden_type_facts() {
+    assert!(DESCRIBE_SQL.contains("LEFT JOIN sys.types st ON st.user_type_id = sc.user_type_id"));
+    assert!(DESCRIBE_SQL.contains("sc.user_type_id, sc.system_type_id"));
+    assert!(DESCRIBE_SQL.contains(
+        "CAST(COALESCE(st.is_assembly_type, CASE WHEN sc.system_type_id = 240 THEN 1 ELSE 0 END) AS bit)"
+    ));
+    assert!(DESCRIBE_SQL.contains("COALESCE(st.name, TYPE_NAME(sc.system_type_id))"));
+}
+
+fn column(
+    row: &tiberius::Row,
+    col: &str,
+    references: Option<ForeignKeyRef>,
+    ansi_warnings: bool,
+) -> DataPlaneResult<ColumnSchema> {
+    let (_, class) = super::catalog::facts(row, 8)?;
+    let native: &str = row
+        .get(if class == Class::Plain { 2 } else { 11 })
+        .unwrap_or("");
+    let nullable: &str = row.get(3).unwrap_or("YES");
+    let facts = MssqlColumnFacts {
+        data_type: native,
+        octets: row.try_get::<i32, _>(4).ok().flatten(),
+        num_precision: row.try_get::<u8, _>(5).ok().flatten(),
+        num_scale: row.try_get::<i32, _>(6).ok().flatten(),
+        is_identity: row.try_get::<i32, _>(7).ok().flatten() == Some(1),
+        ansi_warnings,
+    };
+    let (normalized_type, descriptor) = describe(&facts, class);
+    Ok(ColumnSchema {
+        name: col.to_string(),
+        native_type: native.to_string(),
+        normalized_type,
+        nullable: nullable.eq_ignore_ascii_case("YES"),
+        default: None,
+        enum_values: None,
+        references,
+        inferred: false,
+        contract: Some(descriptor),
+    })
+}
+
+pub(super) fn descriptor(
+    tables: BTreeMap<String, Vec<ColumnSchema>>,
+    pks: &[Vec<String>],
+) -> SchemaDescriptor {
+    SchemaDescriptor {
         engine: "mssql".to_string(),
         tables: tables
             .into_iter()
-            .map(|(name, columns)| TableSchema {
-                read_only: false,
-                primary_key: pks
+            .map(|(name, columns)| {
+                let primary_key: Vec<_> = pks
                     .iter()
                     .filter(|k| k[0] == name)
                     .map(|k| k[1].clone())
-                    .collect(),
-                name,
-                columns,
+                    .collect();
+                TableSchema {
+                    read_only: read_only(&columns, &primary_key),
+                    primary_key,
+                    name,
+                    columns,
+                }
             })
             .collect(),
-    })
+    }
 }
 
 // Anything but 1 (NULL, error shape) is false: with ANSI_WARNINGS OFF the engine
@@ -144,4 +184,16 @@ async fn key_columns(
                 .collect()
         })
         .collect())
+}
+
+pub(super) fn read_only(columns: &[ColumnSchema], keys: &[String]) -> bool {
+    let unreadable = |col: &ColumnSchema| {
+        col.contract
+            .as_ref()
+            .is_some_and(|descriptor| descriptor.unreadable)
+    };
+    columns.iter().all(unreadable)
+        || columns
+            .iter()
+            .any(|col| unreadable(col) && keys.contains(&col.name))
 }
