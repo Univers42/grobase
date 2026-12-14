@@ -2,24 +2,28 @@ use bytes::BytesMut;
 use serde_json::Value;
 use tokio_postgres::types::{IsNull, Type};
 
+pub(super) const TEXT_WIRE_TYPES: [Type; 12] = [
+    Type::INTERVAL,
+    Type::INET,
+    Type::CIDR,
+    Type::MACADDR,
+    Type::MONEY,
+    Type::XML,
+    Type::BIT,
+    Type::VARBIT,
+    Type::INT4_RANGE,
+    Type::TS_RANGE,
+    Type::POINT,
+    Type::TS_VECTOR,
+];
+
+pub(super) fn announces_text_input(udt: &str) -> bool {
+    TEXT_WIRE_TYPES.iter().any(|ty| ty.name() == udt)
+}
+
 /// Format and payload must agree or eight bytes of money text can become a binary amount.
 pub(crate) fn text_wire_eligible(value: &Value, ty: &Type) -> bool {
-    value.is_string()
-        && matches!(
-            *ty,
-            Type::INTERVAL
-                | Type::INET
-                | Type::CIDR
-                | Type::MACADDR
-                | Type::MONEY
-                | Type::XML
-                | Type::BIT
-                | Type::VARBIT
-                | Type::INT4_RANGE
-                | Type::TS_RANGE
-                | Type::POINT
-                | Type::TS_VECTOR
-        )
+    value.is_string() && TEXT_WIRE_TYPES.contains(ty)
 }
 
 pub(super) fn write(

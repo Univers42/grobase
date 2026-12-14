@@ -125,6 +125,8 @@ Because this crate is I/O-free, it is cheap to unit-test exhaustively (op × eng
 
 ### `src/schema.rs`
 **Purpose:** The engine-agnostic schema-introspection wire contract (M22) returned by `POST /v1/schema`.
+
+Alongside `enforced` and `loose`, `text_input: true` means the router binds a JSON string as engine text input and the engine validates it. Absence disables this form. PostgreSQL supports inet, interval, bit, varbit, cidr, macaddr, money, xml, int4range, tsrange, point and tsvector. CockroachDB supports only inet, interval, bit and varbit. Both exclude arrays, domains, enums, extensions, inferred columns, json/jsonb, macaddr8, tstzrange and daterange.
 **Key types:** `SchemaDescriptor { engine, tables }`, `TableSchema { name, primary_key, columns }`, `ColumnSchema { name, native_type, normalized_type, nullable, default, enum_values, references, inferred }`, `ForeignKeyRef { table, column }`, and `NormalizedType` (`Text/Integer/Float/Decimal/Boolean/Date/Datetime/Json/Uuid/Enum/Array/Objectid/Unknown` — snake_case on the wire; unmappable → `Unknown`). `inferred: true` marks sample-based guesses (Mongo without a `$jsonSchema` validator).
 **How it connects:** Returned by `EnginePool::describe_schema`; forwarded verbatim by the TS query-router.
 

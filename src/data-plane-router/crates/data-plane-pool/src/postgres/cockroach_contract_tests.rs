@@ -1,9 +1,46 @@
 use super::*;
 
+#[test]
+fn text_input_wire_contract() {
+    for (name, udt, sql, expected) in [
+        (
+            "bigint",
+            "int8",
+            "INT8",
+            r#"{"family":"integer","min":"-9223372036854775808","max":"9223372036854775807"}"#,
+        ),
+        ("text", "string", "STRING", r#"{"family":"text"}"#),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&contract(&facts(name, udt, Some(sql)))).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        serde_json::json!(contract(&facts("inet", "inet", Some("INET"))))["text_input"],
+        true
+    );
+}
+
+#[test]
+fn text_input_only_for_probed_types() {
+    for ty in super::super::text_wire::TEXT_WIRE_TYPES {
+        let name = ty.name();
+        let sql = name.to_ascii_uppercase();
+        let actual = contract(&facts(name, name, Some(&sql)));
+        assert_eq!(
+            actual.text_input,
+            matches!(name, "inet" | "interval" | "bit" | "varbit"),
+            "{name}"
+        );
+    }
+}
+
 fn facts<'a>(data_type: &'a str, udt: &'a str, sql_type: Option<&'a str>) -> PgColumnFacts<'a> {
     PgColumnFacts {
         data_type,
         udt,
+        domain: None,
         char_len: None,
         num_precision: None,
         num_scale: None,

@@ -36,6 +36,8 @@ pub(super) fn contract(facts: &PgColumnFacts<'_>) -> ColumnContract {
         None => unknown(),
     };
     c.auto = super::contract::auto_of(facts);
+    c.text_input =
+        matches!(facts.udt, "inet" | "interval" | "bit" | "varbit") && facts.accepts_text_input();
     c
 }
 

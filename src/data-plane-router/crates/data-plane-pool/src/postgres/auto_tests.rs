@@ -5,6 +5,7 @@ fn pg_facts<'a>(identity: Option<&'a str>, default: Option<&'a str>) -> PgColumn
     PgColumnFacts {
         data_type: "integer",
         udt: "int4",
+        domain: None,
         char_len: None,
         num_precision: None,
         num_scale: None,

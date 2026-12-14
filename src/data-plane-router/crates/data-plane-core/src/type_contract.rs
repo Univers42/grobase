@@ -48,6 +48,9 @@ pub struct ColumnContract {
     pub enforced: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loose: bool,
+    /// The router binds a JSON string to this column as the engine's text input form; the engine validates it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_input: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto: Option<Auto>,
 }
