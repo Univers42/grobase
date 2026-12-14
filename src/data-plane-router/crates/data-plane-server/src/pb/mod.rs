@@ -27,6 +27,9 @@ pub mod filter;
 #[cfg(feature = "hooks")]
 pub mod hooks;
 pub mod logs;
+#[cfg(test)]
+mod permission_tests;
+
 pub mod predicate;
 pub mod ratelimit;
 pub mod realtime;
@@ -499,6 +502,7 @@ pub(crate) async fn exec_raw(
 fn map_engine_error(err: &data_plane_core::DataPlaneError) -> axum::response::Response {
     use data_plane_core::DataPlaneError as E;
     match err {
+        E::PermissionDenied { .. } => pb_err(StatusCode::FORBIDDEN, &err.to_string()),
         E::InvalidRequest { message } => pb_err(StatusCode::BAD_REQUEST, message),
         E::Conflict { message } => pb_err(StatusCode::BAD_REQUEST, message),
         E::NotImplemented { feature } => {

@@ -65,6 +65,7 @@ pub(super) fn error_status_code(err: &DataPlaneError) -> (StatusCode, &'static s
         // excludes it — an authorization decision (403), not a 422. The client
         // must upgrade the package, not fix the request.
         DataPlaneError::CapabilityGated { .. } => (StatusCode::FORBIDDEN, "capability_gated"),
+        DataPlaneError::PermissionDenied { .. } => (StatusCode::FORBIDDEN, "permission_denied"),
         DataPlaneError::InvalidIdentifier { .. } => (StatusCode::BAD_REQUEST, "invalid_identifier"),
         DataPlaneError::InvalidRequest { .. } => (StatusCode::BAD_REQUEST, "invalid_request"),
         DataPlaneError::MountNotFound { .. } => (StatusCode::NOT_FOUND, "mount_not_found"),
@@ -96,6 +97,27 @@ async fn body_text(response: axum::response::Response) -> String {
         .await
         .unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[test]
+fn permission_denied_status() {
+    let err = data_plane_pool::permission_denied("sqlserver", 229, "denied");
+    assert_eq!(
+        error_status_code(&err),
+        (StatusCode::FORBIDDEN, "permission_denied")
+    );
+}
+
+#[tokio::test]
+async fn permission_denied_hides_engine_detail() {
+    let err =
+        data_plane_pool::permission_denied("sqlserver", 229, "'bob'@'%' denied on dbo.secret");
+    let body = body_text(map_data_plane_error(&err)).await;
+    assert!(!body.contains("bob") && !body.contains("dbo.secret"));
+    assert_eq!(
+        body,
+        r#"{"error":"permission_denied","message":"the database login lacks a privilege for this table or row (sqlserver 229)"}"#
+    );
 }
 
 #[tokio::test]

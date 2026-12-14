@@ -56,6 +56,9 @@ pub enum DataPlaneError {
     #[error("credential provider '{provider}' failed for mount '{mount_id}'")]
     CredentialProviderFailed { provider: String, mount_id: String },
 
+    #[error("the database login lacks a privilege for this table or row ({engine} {code})")]
+    PermissionDenied { engine: &'static str, code: u32 },
+
     #[error("backend error: {message}")]
     Backend { message: String },
 

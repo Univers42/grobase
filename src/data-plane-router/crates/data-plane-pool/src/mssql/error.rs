@@ -46,6 +46,9 @@ pub(super) fn backend<E: std::fmt::Display + 'static>(e: E) -> DataPlaneError {
 }
 
 fn server_error(code: u32, message: &str, display: impl std::fmt::Display) -> DataPlaneError {
+    if matches!(code, 229 | 230 | 262 | 300) {
+        return crate::permission_denied("sqlserver", code, message);
+    }
     if is_client_value_error(code, message) {
         return DataPlaneError::Conflict {
             message: message.to_string(),
@@ -81,6 +84,19 @@ fn message_error(msg: String) -> DataPlaneError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sqlserver_permission_codes() {
+        for code in [229, 230, 262, 300, 297, 4060, 916, 18456] {
+            let err = server_error(code, "229 denied", "229 denied");
+            if matches!(code, 297 | 4060 | 916 | 18456) {
+                assert!(matches!(err, DataPlaneError::Backend { .. }));
+            } else {
+                assert!(matches!(err, DataPlaneError::PermissionDenied { .. }));
+                assert_eq!(err.to_string(), format!("the database login lacks a privilege for this table or row (sqlserver {code})"));
+            }
+        }
+    }
 
     #[test]
     fn rejected_column_values_conflict() {

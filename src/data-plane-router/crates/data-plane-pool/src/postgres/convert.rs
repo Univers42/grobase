@@ -21,6 +21,8 @@ use serde_json::Value;
 use std::borrow::Cow;
 use tokio_postgres::types::{to_sql_checked, Format, IsNull, Kind, ToSql, Type};
 
+#[path = "permission.rs"]
+mod permission;
 #[path = "value_fault.rs"]
 mod value_fault;
 
@@ -34,6 +36,9 @@ pub(super) fn backend(e: &tokio_postgres::Error) -> DataPlaneError {
     // so outbox clients can report the offending value instead of retrying.
     if let Some(db) = e.as_db_error() {
         let code = db.code().code();
+        if let Some(err) = permission::classify(code, db.message()) {
+            return err;
+        }
         if value_fault::is_value_fault(code) {
             return DataPlaneError::Conflict {
                 message: db.message().to_string(),

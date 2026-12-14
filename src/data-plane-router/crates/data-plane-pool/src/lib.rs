@@ -88,6 +88,16 @@ mod sql_scope;
 mod sqlite;
 mod tls;
 
+/// Discard identifying database detail before the error reaches any response surface.
+pub fn permission_denied(
+    engine: &'static str,
+    code: u32,
+    detail: &str,
+) -> data_plane_core::DataPlaneError {
+    tracing::warn!(engine, code, error = %detail, "data-plane backend error (detail withheld from the response)");
+    data_plane_core::DataPlaneError::PermissionDenied { engine, code }
+}
+
 pub use credential::{
     AdapterRegistryProvider, CredentialProvider, ProviderConfig, ProviderRegistry, VaultProvider,
 };

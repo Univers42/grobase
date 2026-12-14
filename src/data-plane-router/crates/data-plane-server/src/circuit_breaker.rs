@@ -221,6 +221,14 @@ mod tests {
     }
 
     #[test]
+    fn permission_denied_never_trips_breaker() {
+        let breaker = CircuitBreaker::new(1, Duration::from_secs(60));
+        let err = data_plane_pool::permission_denied("mysql", 1142, "connection refused");
+        breaker.record_failure("mount", CircuitBreaker::is_connect_error(&err));
+        assert!(breaker.check("mount").is_ok());
+    }
+
+    #[test]
     fn circuit_breaker_non_connect_errors_do_not_trip() {
         let breaker = CircuitBreaker::new(2, Duration::from_millis(100));
         let mount = "query-error-mount";

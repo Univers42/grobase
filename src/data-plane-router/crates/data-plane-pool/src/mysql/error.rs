@@ -29,6 +29,9 @@ fn classify_backend(error: impl std::fmt::Display + 'static, ddl: bool) -> DataP
     if let Some(mysql_async::Error::Server(server)) =
         (&error as &dyn std::any::Any).downcast_ref::<mysql_async::Error>()
     {
+        if matches!(server.code, 1142 | 1143 | 1044 | 1370) {
+            return crate::permission_denied("mysql", server.code.into(), &server.message);
+        }
         if server.state.starts_with("22") || server.state.starts_with("23") {
             return DataPlaneError::Conflict { message };
         }
@@ -80,6 +83,21 @@ pub(super) fn classify_mysql_error(message: String, ddl: bool) -> DataPlaneError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mysql_permission_codes() {
+        for ddl in [false, true] {
+            for code in [1142, 1143, 1044, 1370, 1227, 1045] {
+                let err = classify_backend(server_error(code, "42000", "1142 denied"), ddl);
+                if matches!(code, 1227 | 1045) {
+                    assert!(matches!(err, DataPlaneError::Backend { .. }));
+                } else {
+                    assert!(matches!(err, DataPlaneError::PermissionDenied { .. }));
+                    assert_eq!(err.to_string(), format!("the database login lacks a privilege for this table or row (mysql {code})"));
+                }
+            }
+        }
+    }
 
     fn server_error(code: u16, state: &str, message: &str) -> mysql_async::Error {
         mysql_async::Error::Server(mysql_async::ServerError {
