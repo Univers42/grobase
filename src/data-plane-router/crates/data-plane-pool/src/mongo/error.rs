@@ -10,13 +10,34 @@
 /*                                                                            */
 /* ************************************************************************** */
 
-//! Mongo error classification — pure message-based mapping of driver errors to
-//! the right client/server bucket (`Conflict`/`InvalidRequest`/`Backend`).
+//! Mongo error classification: server code 13 (Unauthorized) becomes
+//! `PermissionDenied` by number only; everything else keeps the message-based
+//! mapping to `Conflict` / `InvalidRequest` / `Backend`.
 
 use data_plane_core::DataPlaneError;
 
 pub(super) fn mongo_err(e: mongodb::error::Error) -> DataPlaneError {
-    classify_mongo_message(format!("mongo backend: {e}"))
+    classify_error(e, classify_mongo_message)
+}
+
+fn classify_error(
+    error: mongodb::error::Error,
+    fallback: fn(String) -> DataPlaneError,
+) -> DataPlaneError {
+    use mongodb::error::{ErrorKind, WriteFailure};
+
+    let code = match error.kind.as_ref() {
+        ErrorKind::Command(command) => Some(command.code),
+        ErrorKind::Write(WriteFailure::WriteError(write)) => Some(write.code),
+        ErrorKind::Write(WriteFailure::WriteConcernError(concern)) => Some(concern.code),
+        _ => None,
+    };
+    let detail = format!("mongo backend: {error}");
+    classify_code(code, &detail).unwrap_or_else(|| fallback(detail))
+}
+
+fn classify_code(code: Option<i32>, detail: &str) -> Option<DataPlaneError> {
+    (code == Some(13)).then(|| crate::permission_denied("mongodb", 13, detail))
 }
 
 /// A `$jsonSchema` rejection (server code 121) — the one write error a type
@@ -48,7 +69,7 @@ fn classify_mongo_message(message: String) -> DataPlaneError {
 /// (409), and dropping / modifying a namespace that doesn't exist is a client
 /// error (400), not an engine failure.
 pub(super) fn mongo_ddl_err(e: mongodb::error::Error) -> DataPlaneError {
-    classify_mongo_ddl_message(format!("mongo backend: {e}"))
+    classify_error(e, classify_mongo_ddl_message)
 }
 
 /// Pure message classifier behind [`mongo_ddl_err`] (testable without a
@@ -68,6 +89,53 @@ fn classify_mongo_ddl_message(message: String) -> DataPlaneError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_denial_precedes_duplicate_key_message() {
+        use mongodb::error::{Error, ErrorKind, WriteFailure};
+
+        let write = serde_json::from_value(serde_json::json!({
+            "code": 13, "errmsg": "duplicate key error"
+        }))
+        .unwrap();
+        let error = Error::from(ErrorKind::Write(WriteFailure::WriteError(write)));
+        assert!(matches!(
+            mongo_err(error),
+            DataPlaneError::PermissionDenied {
+                engine: "mongodb",
+                code: 13
+            }
+        ));
+    }
+
+    #[test]
+    fn only_server_code_13_denies_access() {
+        use mongodb::error::{Error, ErrorKind};
+
+        for classify in [mongo_err, mongo_ddl_err] {
+            for code in [13, 18, 121, 11000] {
+                let command = serde_json::from_value(serde_json::json!({
+                    "code": code, "codeName": "Unknown", "errmsg": "Unauthorized"
+                }))
+                .unwrap();
+                let result = classify(Error::from(ErrorKind::Command(command)));
+                assert!(matches!(
+                    (code, result),
+                    (
+                        13,
+                        DataPlaneError::PermissionDenied {
+                            engine: "mongodb",
+                            code: 13
+                        }
+                    ) | (18 | 121 | 11000, DataPlaneError::Backend { .. })
+                ));
+            }
+            assert!(matches!(
+                classify(Error::custom("Unauthorized")),
+                DataPlaneError::Backend { .. }
+            ));
+        }
+    }
 
     #[test]
     fn validator_rejections_classify_as_conflict() {
