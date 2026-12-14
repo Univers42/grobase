@@ -64,13 +64,10 @@ fn decode(ty: &Type, raw: &[u8]) -> Result<Value, DecodeError> {
         Type::OID => u32::from_sql(ty, raw)?.into(),
         Type::FLOAT4 => real(f32::from_sql(ty, raw)?)?,
         Type::FLOAT8 => float(f64::from_sql(ty, raw)?),
-        Type::NUMERIC => {
-            let digits = numeric_text(raw)?;
-            serde_json::from_str(&digits).unwrap_or(Value::String(digits))
-        }
+        Type::NUMERIC => crate::decimal::exact_decimal_value(&numeric_text(raw)?),
         Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::UNKNOWN => text(raw)?,
         Type::UUID => Value::String(uuid::Uuid::from_sql(ty, raw)?.to_string()),
-        Type::JSON | Type::JSONB => Value::from_sql(ty, raw)?,
+        Type::JSON | Type::JSONB => super::row::TolerantJson::<false>::from_sql(ty, raw)?.0,
         Type::DATE => Value::String(NaiveDate::from_sql(ty, raw)?.to_string()),
         Type::TIMESTAMP => Value::String(iso(NaiveDateTime::from_sql(ty, raw)?)),
         Type::TIMESTAMPTZ => {

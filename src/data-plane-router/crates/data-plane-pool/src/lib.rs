@@ -52,6 +52,7 @@ mod canary;
 ))]
 mod capability_honesty;
 mod credential;
+pub mod decimal;
 mod dial_guard;
 #[cfg(feature = "dynamodb")]
 mod dynamodb;

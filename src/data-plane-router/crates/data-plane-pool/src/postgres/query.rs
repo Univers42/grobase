@@ -16,7 +16,7 @@
 use super::adapter::PostgresPool;
 use super::convert::{as_param_refs, backend};
 use super::filter::{append_owner_predicate, build_order_by, build_where, compile_filter, Pred};
-use super::row::{decode_row, decode_rows};
+use super::row::{decode_col, decode_row, decode_rows, TolerantJson as AggregateJson};
 use super::search::{build_search, build_vector_order};
 use super::BoxedParam;
 use crate::ident::quote_ident;
@@ -103,7 +103,10 @@ pub(super) async fn run_aggregate<C: tokio_postgres::GenericClient + Sync>(
         .query(sql.as_str(), &as_param_refs(&params))
         .await
         .map_err(|e| backend(&e))?;
-    let data = decode_rows(&rows, &op.resource)?;
+    let data = rows
+        .iter()
+        .map(|row| decode_col::<AggregateJson>(row, 0, &op.resource).map(|json| json.0))
+        .collect::<Result<Vec<_>, _>>()?;
     let affected = data.len() as u64;
     Ok(DataResult::new(data, affected))
 }
@@ -243,70 +246,4 @@ pub(super) async fn run_get<C: tokio_postgres::GenericClient + Sync>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use data_plane_core::DataPlaneError;
-
-    #[test]
-    fn aggregate_expr_builds_safe_sql() {
-        let agg = |func, field: Option<&str>, alias: &str| Aggregate {
-            func,
-            field: field.map(str::to_string),
-            distinct: false,
-            alias: alias.to_string(),
-        };
-        assert_eq!(
-            build_aggregate_expr(&agg(AggFunc::Count, None, "cnt")).unwrap(),
-            "count(*) AS \"cnt\""
-        );
-        assert_eq!(
-            build_aggregate_expr(&agg(AggFunc::Sum, Some("amount"), "total")).unwrap(),
-            "sum(\"amount\") AS \"total\""
-        );
-        assert_eq!(
-            build_aggregate_expr(&agg(AggFunc::Avg, Some("age"), "avg_age")).unwrap(),
-            "avg(\"age\") AS \"avg_age\""
-        );
-        assert_eq!(
-            build_aggregate_expr(&agg(AggFunc::Count, Some("id"), "n")).unwrap(),
-            "count(\"id\") AS \"n\""
-        );
-        // DISTINCT
-        let cd = Aggregate {
-            func: AggFunc::Count,
-            field: Some("email".into()),
-            distinct: true,
-            alias: "uniq".into(),
-        };
-        assert_eq!(
-            build_aggregate_expr(&cd).unwrap(),
-            "count(DISTINCT \"email\") AS \"uniq\""
-        );
-        // count(DISTINCT *) is invalid → distinct requires a field
-        let cd_nofield = Aggregate {
-            func: AggFunc::Count,
-            field: None,
-            distinct: true,
-            alias: "x".into(),
-        };
-        assert!(matches!(
-            build_aggregate_expr(&cd_nofield).unwrap_err(),
-            DataPlaneError::InvalidRequest { .. }
-        ));
-        // sum/avg/min/max require a field
-        assert!(matches!(
-            build_aggregate_expr(&agg(AggFunc::Sum, None, "x")).unwrap_err(),
-            DataPlaneError::InvalidRequest { .. }
-        ));
-        // injection in field or alias → InvalidIdentifier (allowlist), never SQL
-        assert!(matches!(
-            build_aggregate_expr(&agg(AggFunc::Count, Some("a); DROP TABLE t;--"), "x"))
-                .unwrap_err(),
-            DataPlaneError::InvalidIdentifier { .. }
-        ));
-        assert!(matches!(
-            build_aggregate_expr(&agg(AggFunc::Count, None, "a\" FROM secrets;--")).unwrap_err(),
-            DataPlaneError::InvalidIdentifier { .. }
-        ));
-    }
-}
+mod tests;

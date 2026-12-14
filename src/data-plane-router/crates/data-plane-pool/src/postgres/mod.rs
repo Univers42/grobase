@@ -53,6 +53,9 @@ mod pool;
 mod query;
 mod row;
 #[cfg(test)]
+mod row_cost_tests;
+mod row_json;
+#[cfg(test)]
 mod row_tests;
 mod schema;
 mod search;

@@ -118,7 +118,8 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # hooks: embedded JS runtime for PB's JS hooks (routerAdd, onRecord*).
 rquickjs = { version = "0.9", features = ["loader"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# parse_row_json's round-trip check must agree with str::parse, used by pb/predicate access-rule lexers for literals. See float_roundtrip_matches_str_parse.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4"] }
